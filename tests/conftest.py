@@ -63,3 +63,11 @@ def _no_real_knowledge_documents(monkeypatch):
     from app.knowledge import documents
 
     monkeypatch.setattr(documents, "start", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_model_demo_understanding(monkeypatch):
+    """Voice demo turns use the rule-based fallback unless a test scripts the model."""
+    from app.services.voice import demo_understanding
+
+    monkeypatch.setattr(demo_understanding, "understand", lambda *a, **kw: None)

@@ -9,7 +9,7 @@ from langchain_core.documents import Document
 
 from app.config.settings import get_settings
 from app.services.chunking import split_documents
-from app.services.vector_store import add_documents, add_website_documents
+from app.services.vector_store import add_documents, add_website_documents, delete_website_source
 from app.utils.file_loader import documents_from_file
 from app.utils.logger import get_logger
 
@@ -79,6 +79,8 @@ def ingest_website_page(url: str, content: str) -> int:
     )
     with _website_ingest_lock:
         chunks = split_documents([doc])
+        # A re-crawl replaces the page instead of adding duplicate chunks.
+        delete_website_source(u)
         add_website_documents(chunks)
         n = len(chunks)
     logger.info(

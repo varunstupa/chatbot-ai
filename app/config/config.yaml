@@ -237,3 +237,23 @@ chat_limits:
   drain_seconds: 10
   redis_retry_seconds: 5
   retention_days: 400
+
+# Browser voice assistant for the public Stupa website (app/services/voice/, routes /voice/*).
+# Needs DEEPGRAM_API_KEY and VOICE_SESSION_SIGNING_KEY in .env and all four caps > 0.
+# Caps: set them from the Deepgram balance verified in the account and current rates.
+voice:
+  enabled: false
+  store: "mongo"                 # usage ledger + demo requests in chat_store's MongoDB
+  stt_model: "nova-3"
+  language: "en-IN"             # Indian English (nova-3 also: en, en-US, en-GB, en-AU, en-NZ)
+  tts_voice: "aura-2-thalia-en"
+  tts_sample_rate: 24000
+  max_concurrent_calls: 1
+  max_call_seconds: 300
+  silence_timeout_seconds: 60
+  daily_stt_seconds_cap: 0       # e.g. 3600 = one hour of caller audio per day
+  daily_tts_chars_cap: 0
+  pilot_stt_seconds_cap: 0
+  pilot_tts_chars_cap: 0
+  public_base_url: ""            # e.g. https://chatbot.example.com
+  allowed_origins: []            # empty = cors.allow_origins

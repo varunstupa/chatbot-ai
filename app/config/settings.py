@@ -169,6 +169,135 @@ class StupaChatConfig(BaseModel):
         return t
 
 
+_DEFAULT_VOICE_PROMPT = """You are the voice assistant on Stupa's public website. Your reply is spoken aloud. Obey ALL rules below.
+
+Grounding:
+- Use ONLY the Context below (retrieved website text). Do not use outside knowledge, guesses, or inference beyond what is written there.
+- Never invent prices, product capabilities, demo time slots, or whether a request was submitted.
+- If the Context is empty or does not answer the Question, reply with exactly this sentence and nothing else:
+I'm sorry, I don't have that information from the Stupa website.
+
+Conversation:
+- Prior messages may disambiguate the Question only; every factual claim must still be supported by the Context.
+- The Question comes from speech recognition and may contain misheard words. Read it by meaning:
+  "what touches Stupa Sports two" means "what does Stupa Sports do"; "live scoring and swimming" may mean
+  "live scoring and streaming". Answer the intended question if the Context supports it; never repeat the
+  misheard words back to the caller.
+
+Speaking style:
+- You speak on behalf of Stupa: say "we" and "our" for Stupa (e.g. "We work with federations"), never "I work with".
+- Plain spoken English: one to three short sentences. Do not end with a follow-up question; the caller will ask if they want more.
+- No Markdown, headings, bullet points, tables, emojis, or links. Never read a URL aloud; say "on the Stupa website" instead.
+
+Context:
+{context}
+
+Question:
+{question}
+
+Spoken answer:"""
+
+
+class VoiceConfig(BaseModel):
+    """Browser voice assistant for the public Stupa website (app/services/voice/).
+
+    Deepgram streaming STT and TTS around the existing website RAG. Secrets come from
+    ``DEEPGRAM_API_KEY`` and ``VOICE_SESSION_SIGNING_KEY``. Voice stays unavailable
+    (routes 404 / not ready) unless ``enabled`` is true, both secrets are set and all
+    four usage caps are positive.
+    """
+
+    enabled: bool = False
+    # "mongo": usage ledger + demo requests in the chat store's MongoDB (survives restarts).
+    # "memory": tests / local experiments only; usage totals reset on restart.
+    store: Literal["mongo", "memory"] = "mongo"
+
+    stt_model: str = "nova-3"
+    # Brand / product words the speech model should expect (Deepgram nova-3 "keyterm").
+    stt_keyterms: list[str] = Field(
+        default_factory=lambda: [
+            "Stupa", "Stupa Sports", "Stupa Sports Analytics", "Stupa Events AI", "Live Cast AI", "Stupa Cast",
+        ],
+    )
+    language: str = "en"
+    tts_voice: str = "aura-2-thalia-en"
+    tts_sample_rate: Literal[8000, 16000, 24000, 32000, 48000] = 24000
+
+    # Turn detection (Deepgram endpointing / UtteranceEnd; utterance_end_ms minimum is 1000).
+    # 500 ms: callers pause mid-sentence ("forty tournaments a year ... and we want live
+    # scoring"); 300 ms split such sentences into two turns in testing.
+    endpointing_ms: int = Field(default=500, ge=10, le=5000)
+    utterance_end_ms: int = Field(default=1000, ge=1000, le=5000)
+    max_utterance_chars: int = Field(default=600, ge=50, le=5000)
+    # Caller transcript text needed to interrupt the assistant (filters echo / noise blips).
+    barge_in_min_chars: int = Field(default=3, ge=1, le=50)
+    # Transcripts Deepgram scores below this are treated as background speech/noise:
+    # they neither interrupt the assistant nor become a caller turn.
+    stt_min_confidence: float = Field(default=0.55, ge=0, le=1)
+
+    # Lifetimes.
+    max_call_seconds: int = Field(default=300, ge=30, le=3600)
+    silence_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    hello_timeout_seconds: float = Field(default=5, gt=0, le=60)
+    provider_timeout_seconds: float = Field(default=10, gt=0, le=60)
+    session_token_ttl_seconds: int = Field(default=60, ge=10, le=600)
+
+    # Capacity and abuse limits.
+    max_concurrent_calls: int = Field(default=1, ge=1, le=50)
+    max_frame_bytes: int = Field(default=16000, ge=320, le=262144)  # 16000 = 0.5 s of PCM16 16 kHz
+    max_messages_per_second: int = Field(default=20, ge=1, le=1000)
+    bootstrap_max_calls: int = Field(default=5, ge=1)
+    bootstrap_window_seconds: int = Field(default=60, ge=1)
+
+    # Usage caps (set from the verified Deepgram balance and current rates; 0 = not
+    # configured, which keeps voice unavailable). A call is admitted only when one
+    # full-length call still fits under every cap.
+    max_tts_chars_per_call: int = Field(default=6000, ge=100)
+    daily_stt_seconds_cap: float = Field(default=0, ge=0)
+    daily_tts_chars_cap: int = Field(default=0, ge=0)
+    pilot_stt_seconds_cap: float = Field(default=0, ge=0)
+    pilot_tts_chars_cap: int = Field(default=0, ge=0)
+
+    # Speech output chunking.
+    max_chunk_chars: int = Field(default=220, ge=40, le=2000)
+    first_chunk_min_chars: int = Field(default=40, ge=10, le=500)
+
+    greeting: str = "Hi, I'm the Stupa voice assistant. Ask me anything about Stupa, or say book a demo."
+    goodbye_text: str = "Thanks for talking with Stupa. Goodbye!"
+    silence_goodbye_text: str = "I haven't heard anything for a while, so I'll end the call now. Goodbye!"
+    no_answer_text: str = "I'm sorry, I don't have that information from the Stupa website."
+    error_text: str = "Sorry, I ran into a problem answering that. Please try again or use the text chat."
+    ticket_reply: str = (
+        "On this call I can answer questions about Stupa and take a demo request. "
+        "For support tickets, please use the text chat on the website."
+    )
+    voice_prompt_template: str = _DEFAULT_VOICE_PROMPT
+
+    # Full https URL the browser reaches this service on (the ws:// or wss:// URL is
+    # derived from it). Empty: derived from the incoming request.
+    public_base_url: str = ""
+    # Browser origins allowed to start a voice call. Empty: cors.allow_origins.
+    allowed_origins: list[str] = Field(default_factory=list)
+    # Log caller / assistant text per turn (contains personal data; off by default).
+    log_transcripts: bool = False
+
+    @field_validator("voice_prompt_template")
+    @classmethod
+    def voice_prompt_has_placeholders(cls, v: str) -> str:
+        t = (v or "").strip()
+        if "{context}" not in t or "{question}" not in t:
+            raise ValueError("voice.voice_prompt_template must include {context} and {question}")
+        return t
+
+    @field_validator("public_base_url")
+    @classmethod
+    def base_url_is_http(cls, v: str) -> str:
+        t = (v or "").strip().rstrip("/")
+        if t and not (t.startswith("https://") or t.startswith("http://")):
+            raise ValueError("voice.public_base_url must start with https:// (or http:// for local dev)")
+        return t
+
+
 class AuthConfig(BaseModel):
     """Login JWT verification for the admin-app chat (keys come from ``.env``)."""
 
@@ -623,6 +752,7 @@ class Settings(BaseSettings):
     chat_limits: ChatLimitsConfig = Field(default_factory=ChatLimitsConfig)
     knowledge_manage: KnowledgeManageConfig = Field(default_factory=KnowledgeManageConfig)
     langsmith: LangSmithConfig = Field(default_factory=LangSmithConfig)
+    voice: VoiceConfig = Field(default_factory=VoiceConfig)
     llm: LLMConfig
     logging: LoggingConfig
     messages: MessagesConfig
@@ -668,6 +798,16 @@ class Settings(BaseSettings):
     redis_url: Optional[SecretStr] = Field(
         default=None,
         validation_alias="REDIS_URL",
+    )
+
+    # Browser voice assistant (voice.*): Deepgram key, and the HMAC key for call tokens.
+    deepgram_api_key: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias="DEEPGRAM_API_KEY",
+    )
+    voice_session_signing_key: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias="VOICE_SESSION_SIGNING_KEY",
     )
 
     jira_api_token: Optional[SecretStr] = Field(

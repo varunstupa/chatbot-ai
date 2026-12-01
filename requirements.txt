@@ -23,4 +23,6 @@ python-docx  # text of uploaded Word (.docx) documents
 redis>=5  # redis.asyncio: per-user question limits (counters, usage stream)
 tzdata>=2024.1  # timezone database for the question-limit windows (python:slim has none)
 httpx
+# Browser voice assistant: Deepgram streaming STT/TTS over WebSockets (app/services/voice/providers.py).
+websockets>=13
 

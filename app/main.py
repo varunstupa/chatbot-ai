@@ -15,10 +15,46 @@ from app.api.app_chat import router as app_chat_router
 from app.api.crawl import router as crawl_router
 from app.api.knowledge_manage import router as knowledge_manage_router
 from app.api.routes import router
+from app.api.voice_routes import router as voice_router
 from app.config.settings import get_settings
 from app.utils.logger import configure_logging, get_logger
 
 logger = get_logger(__name__)
+
+
+def _start_voice_warm_up(s, app_warm_thread) -> None:
+    """Voice takes calls only once startup work is done.
+
+    The admin-chat warm-up embeds ~1,400 questions on CPU; a call during it starved the
+    event loop and the Deepgram connection dropped. So: wait for that warm-up, load the
+    website search (model + vector store) once, then open voice for calls.
+    """
+    import threading
+
+    from app.api.voice_routes import readiness as voice_readiness
+    from app.api.voice_routes import warm_gate
+
+    problems = voice_readiness(s)
+    if problems:
+        logger.warning("startup | voice enabled but not ready: %s", "; ".join(problems))
+        return
+    warm_gate.begin()
+    logger.info("startup | voice assistant warming up (max %d concurrent calls)", s.voice.max_concurrent_calls)
+
+    def warm_voice() -> None:
+        from app.services.vector_store import similarity_search
+
+        try:
+            if app_warm_thread is not None:
+                app_warm_thread.join()
+            similarity_search("Stupa", corpus="website")
+        except Exception:
+            logger.warning("startup | voice website corpus warm-up failed", exc_info=True)
+        finally:
+            warm_gate.done()
+            logger.info("startup | voice assistant ready")
+
+    threading.Thread(target=warm_voice, daemon=True).start()
 
 
 @asynccontextmanager
@@ -79,9 +115,17 @@ async def lifespan(_app: FastAPI):
             knowledge.warm_up_suggestions()
             knowledge.warm_up_routes()
 
-        threading.Thread(target=warm_up, daemon=True).start()
+        app_warm_thread = threading.Thread(target=warm_up, daemon=True)
+        app_warm_thread.start()
+    else:
+        app_warm_thread = None
+    if s.voice.enabled:
+        _start_voice_warm_up(s, app_warm_thread)
     yield
     tracing.stop()
+    from app.services.voice import store as voice_store
+
+    voice_store.set_store(None)
     knowledge_documents.stop()
     await chat_limits.stop()
     await chat_store.stop()
@@ -136,6 +180,9 @@ def create_app() -> FastAPI:
     application.include_router(app_chat_router, prefix="/api")
     application.include_router(knowledge_manage_router)
     application.include_router(knowledge_manage_router, prefix="/api")
+    # Browser voice assistant (404 unless voice.enabled).
+    application.include_router(voice_router)
+    application.include_router(voice_router, prefix="/api")
     return application
 
 

@@ -3,12 +3,16 @@
  *
  * Usage: node crawler.js <domain-or-url>
  * Env:   MAX_PAGES (default 100), INGEST_URL (default http://localhost:8000/ingest-website),
+ *        MAX_DEPTH (optional: link levels to follow from the start page; 0 = start page
+ *        only; sitemap URLs count as level 1; unset = no depth limit),
+ *        CLICK_REVEAL (default on; "0" = skip clicking cards that open panels/sidebars),
  *        CRAWL_SETTLE_MS (default 3500) — post-load wait for SPA paint.
  *        SKIP_SITEMAP=1 — skip /sitemap.xml seeding.
  *        CRAWL_SINGLE_PAGE=1 — only the URL you pass (no sitemap, no following links).
  */
 
 import { PlaywrightCrawler, EnqueueStrategy, log } from "crawlee";
+import { revealClickPanels } from "./reveal.js";
 
 const DEBUG =
   process.env.DEBUG === "1" || process.env.STUPA_DEBUG === "1";
@@ -27,6 +31,22 @@ const SINGLE_PAGE =
   process.env.CRAWL_SINGLE_PAGE === "1" ||
   process.env.CRAWL_SINGLE_PAGE === "true";
 const EFFECTIVE_MAX_PAGES = SINGLE_PAGE ? 1 : MAX_PAGES;
+
+// Click photo cards that open a sidebar/modal (e.g. team details on /about) and index that text too.
+const CLICK_REVEAL = process.env.CLICK_REVEAL !== "0" && process.env.CLICK_REVEAL !== "false";
+
+// Link depth limit (start page = 0). Unset/empty = unlimited (previous behaviour).
+const MAX_DEPTH = (() => {
+  const raw = (process.env.MAX_DEPTH || "").trim();
+  if (!raw) return Infinity;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : Infinity;
+})();
+
+function depthOf(request) {
+  const d = request?.userData?.depth;
+  return typeof d === "number" ? d : 0;
+}
 
 const domainArg = process.argv[2];
 if (!domainArg?.trim()) {
@@ -220,7 +240,10 @@ const LINK_EXCLUDE = [
 
 function cleanText(raw) {
   if (!raw) return "";
-  return raw
+  // Truncated captions can leave half an emoji (lone surrogate), which is not valid
+  // UTF-8 JSON and makes /ingest-website reject the whole page.
+  const wellFormed = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
+  return wellFormed
     .replace(/\u00a0/g, " ")
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -303,7 +326,8 @@ let pagesDone = 0;
 const crawler = new PlaywrightCrawler({
   maxRequestsPerCrawl: EFFECTIVE_MAX_PAGES,
   maxConcurrency: 2,
-  requestHandlerTimeoutSecs: 60,
+  // Clicking through every panel on a page (e.g. ~17 team cards) takes ~90 s.
+  requestHandlerTimeoutSecs: CLICK_REVEAL ? 300 : 60,
 
   async requestHandler({ page, request, enqueueLinks, log: lg }) {
     const url = request.loadedUrl || request.url;
@@ -350,6 +374,15 @@ const crawler = new PlaywrightCrawler({
       raw = "";
     }
 
+    if (CLICK_REVEAL) {
+      try {
+        const revealed = await revealClickPanels(page, lg);
+        if (revealed) raw = `${raw || ""}${revealed}`;
+      } catch (e) {
+        lg.warning(`[crawler] click-to-reveal failed ${url}: ${e?.message || e}`);
+      }
+    }
+
     const content = cleanText(raw);
     if (!content) {
       lg.warning(`[crawler] no text extracted: ${url}`);
@@ -389,6 +422,12 @@ const crawler = new PlaywrightCrawler({
       lg.info("[crawler] single-page mode: skipping link enqueue");
       return;
     }
+    const depth = depthOf(request);
+    if (depth >= MAX_DEPTH) {
+      lg.info(`[crawler] depth ${depth} reached MAX_DEPTH=${MAX_DEPTH}: not following links on ${url}`);
+      return;
+    }
+    const childUserData = { depth: depth + 1 };
     await scrollPageForLazyLinks(page);
     
     // Reveal hidden navigation menus (dropdowns, submenus)
@@ -410,6 +449,7 @@ const crawler = new PlaywrightCrawler({
     await enqueueLinks({
       strategy: EnqueueStrategy.SameDomain,
       exclude: LINK_EXCLUDE,
+      userData: childUserData,
       transformRequestFunction: (reqOpts) =>
         skipBinaryRequest(reqOpts) ? false : reqOpts,
     });
@@ -429,7 +469,9 @@ const crawler = new PlaywrightCrawler({
       });
       
       if (filtered.length > 0) {
-        await crawler.addRequests(filtered.map((href) => ({ url: href })));
+        await crawler.addRequests(
+          filtered.map((href) => ({ url: href, userData: childUserData })),
+        );
         dbg("manually enqueued", filtered.length, "hidden/submenu links");
         lg.info(`[crawler] manually enqueued ${filtered.length} additional links`);
       }
@@ -448,13 +490,17 @@ const crawler = new PlaywrightCrawler({
 
 log.info(
   `[crawler] start ${startUrl} max_pages=${EFFECTIVE_MAX_PAGES} ` +
-    `single_page=${SINGLE_PAGE} ingest=${INGEST_URL}`,
+    `max_depth=${MAX_DEPTH} single_page=${SINGLE_PAGE} ingest=${INGEST_URL}`,
 );
 
-const sitemapSeeds = SINGLE_PAGE ? [] : await collectSitemapSeeds(startUrl);
+const sitemapSeeds =
+  SINGLE_PAGE || MAX_DEPTH < 1 ? [] : await collectSitemapSeeds(startUrl);
 const initialRequests = SINGLE_PAGE
-  ? [startUrl]
-  : [startUrl, ...sitemapSeeds];
+  ? [{ url: startUrl, userData: { depth: 0 } }]
+  : [
+      { url: startUrl, userData: { depth: 0 } },
+      ...sitemapSeeds.map((url) => ({ url, userData: { depth: 1 } })),
+    ];
 log.info(
   `[crawler] queue_seed_urls=${initialRequests.length} ` +
     `(sitemap_extra=${sitemapSeeds.length})`,

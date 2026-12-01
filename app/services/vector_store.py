@@ -82,6 +82,15 @@ def add_website_documents(documents: list[Document]) -> None:
     store.add_documents(documents)
 
 
+def delete_website_source(source: str) -> int:
+    """Remove every website chunk whose ``source`` is this page URL (before re-indexing it)."""
+    store = get_website_vector_store()
+    ids = store.get(where={"source": source}).get("ids") or []
+    if ids:
+        store.delete(ids=ids)
+    return len(ids)
+
+
 def similarity_search(
     query: str,
     *,
