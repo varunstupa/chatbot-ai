@@ -50,15 +50,24 @@ S3_PREFIX = "s3:"  # file_id of a file kept in S3: "s3:<object key>"; others are
 class S3Files:
     """Original uploaded files in an S3 bucket. Credentials come from the environment."""
 
-    def __init__(self, bucket: str, prefix: str = "", region: str = "", client: Any = None) -> None:
+    def __init__(self, bucket: str, prefix: str = "", region: str = "", client: Any = None,
+                 endpoint_url: str = "") -> None:
         if not bucket:
             raise ValueError("knowledge_manage.file_store is s3 but no bucket is set (KNOWLEDGE_S3_BUCKET)")
         self.bucket = bucket
         self.prefix = prefix.strip("/") + "/" if prefix.strip("/") else ""
         if client is None:
             import boto3  # only needed when S3 is used
+            from botocore.config import Config
 
-            client = boto3.client("s3", region_name=region or None)
+            # endpoint_url: another S3-compatible store, e.g. Google Cloud Storage with HMAC keys
+            # (https://storage.googleapis.com). Checksums only when required: GCS rejects the
+            # extra checksum headers newer boto3 sends by default.
+            client = boto3.client(
+                "s3", region_name=region or None, endpoint_url=endpoint_url or None,
+                config=Config(signature_version="s3v4", request_checksum_calculation="when_required",
+                              response_checksum_validation="when_required"),
+            )
         self.client = client
 
     def put(self, file_name: str, data: bytes, content_type: str, doc_id: str) -> str:
@@ -227,8 +236,9 @@ def _s3_files() -> S3Files | None:
         bucket=(os.environ.get("KNOWLEDGE_S3_BUCKET") or cfg.s3_bucket).strip(),
         prefix=os.environ.get("KNOWLEDGE_S3_PREFIX") or cfg.s3_prefix,
         region=(os.environ.get("AWS_REGION") or cfg.s3_region).strip(),
+        endpoint_url=(os.environ.get("KNOWLEDGE_S3_ENDPOINT") or cfg.s3_endpoint_url).strip(),
     )
-    logger.info("startup | uploaded files go to S3 bucket %s", files.bucket)
+    logger.info("startup | uploaded files go to bucket %s", files.bucket)
     return files
 
 

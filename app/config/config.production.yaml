@@ -204,7 +204,7 @@ chat_store:
 # Documents uploaded from the admin panel (.md, .pdf, .docx), stored in MongoDB on the
 # chat store's server. Only admin_roles may upload or change access.
 knowledge_manage:
-  enabled: false  # needs production MongoDB with backups
+  enabled: true  # admin "Assistant Documents" page; needs MongoDB (stupa_chatbot)
   database: "stupa_chatbot"
   admin_roles: ["super admin", "admin"]
   max_file_mb: 10
@@ -215,6 +215,7 @@ knowledge_manage:
   s3_bucket: ""
   s3_prefix: "assistant-documents/"
   s3_region: ""
+  s3_endpoint_url: ""  # Google Cloud Storage: "https://storage.googleapis.com"
 logging:
   level: "INFO"
   json_format: true

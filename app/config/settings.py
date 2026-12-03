@@ -640,6 +640,9 @@ class KnowledgeManageConfig(BaseModel):
     s3_bucket: str = ""
     s3_prefix: str = "assistant-documents/"
     s3_region: str = ""
+    # S3-compatible store other than AWS, e.g. "https://storage.googleapis.com" for a Google
+    # Cloud Storage bucket with HMAC keys. Env: KNOWLEDGE_S3_ENDPOINT. Empty: AWS S3.
+    s3_endpoint_url: str = ""
 
 
 class LangSmithConfig(BaseModel):
