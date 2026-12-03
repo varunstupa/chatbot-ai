@@ -355,3 +355,92 @@ def test_api_without_mongodb_is_unavailable(client):
     documents.use(None)
     r = client.get("/api/knowledge/manage/documents", headers=_headers("Super Admin"))
     assert r.status_code == 503
+
+
+# ---------- original files in S3 ----------
+
+
+class _FakeS3:
+    """In-memory stand-in for the boto3 S3 client (put/get/delete only)."""
+
+    def __init__(self):
+        self.objects: dict[tuple[str, str], dict] = {}
+
+    def put_object(self, Bucket, Key, Body, ContentType, Metadata):
+        self.objects[(Bucket, Key)] = {"Body": Body, "ContentType": ContentType, "Metadata": Metadata}
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(self.objects[(Bucket, Key)]["Body"])}
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop((Bucket, Key), None)
+
+
+@pytest.fixture()
+def s3_store(store):
+    fake = _FakeS3()
+    store.s3 = documents.S3Files("kb-bucket", "assistant-documents", client=fake)
+    yield store, fake
+    store.s3 = None
+
+
+def test_s3_keeps_the_original_file_and_not_mongodb(s3_store):
+    store, fake = s3_store
+    data = _pdf(SECRET)
+    manage.upload(ADMIN, "refund.pdf", data, tenants="ettu")
+    file_id = store.get("upload.refund")["file_id"]
+    assert file_id.startswith("s3:assistant-documents/upload.refund/")
+    assert store.db[documents.FILES].count_documents({}) == 0
+    (bucket, key), = fake.objects
+    assert bucket == "kb-bucket" and fake.objects[(bucket, key)]["Metadata"] == {"doc_id": "upload.refund"}
+    assert manage.original_file("upload.refund")[2] == data
+    assert _finds_secret(ETTU)  # the text and chunks still come from MongoDB
+
+
+def test_s3_file_is_removed_with_the_document(s3_store):
+    store, fake = s3_store
+    manage.upload(ADMIN, "refund.pdf", _pdf(SECRET), tenants="ettu")
+    manage.delete(ADMIN, "upload.refund")
+    assert fake.objects == {}
+
+
+def test_files_already_in_mongodb_stay_readable_after_switching_to_s3(store):
+    manage.upload(ADMIN, "refund.pdf", _pdf(SECRET), tenants="ettu")
+    store.s3 = documents.S3Files("kb-bucket", client=_FakeS3())
+    try:
+        assert manage.original_file("upload.refund")[2].startswith(b"%PDF")
+    finally:
+        store.s3 = None
+
+
+def test_s3_without_a_bucket_is_refused(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_FILE_STORE", "s3")
+    monkeypatch.delenv("KNOWLEDGE_S3_BUCKET", raising=False)
+    monkeypatch.setattr(get_settings().knowledge_manage, "s3_bucket", "")
+    with pytest.raises(ValueError, match="no bucket"):
+        documents._s3_files()
+
+
+def test_mongo_store_is_the_default(monkeypatch):
+    monkeypatch.delenv("KNOWLEDGE_FILE_STORE", raising=False)
+    monkeypatch.setattr(get_settings().knowledge_manage, "file_store", "mongo")
+    assert documents._s3_files() is None
+
+
+# ---------- sync all ----------
+
+
+def test_sync_rebuilds_the_index_from_mongodb(store):
+    manage.upload(ADMIN, "refund.pdf", _pdf(SECRET), tenants="ettu")
+    knowledge_store.delete_guide("upload.refund")  # index lost (e.g. a wiped volume)
+    assert not _finds_secret(ETTU)
+    result = manage.sync_all(ADMIN)
+    assert result["synced"] == 1 and result["failed"] == 0 and result["synced_at"]
+    assert _finds_secret(ETTU)
+    assert store.audit_log()[0]["action"] == "sync"
+
+
+def test_api_sync_is_for_admins_only(client):
+    assert client.post("/api/knowledge/manage/sync", headers=_headers("Organizer")).status_code == 403
+    r = client.post("/api/knowledge/manage/sync", headers=_headers("Admin"))
+    assert r.status_code == 200 and set(r.json()) == {"synced", "failed", "removed", "synced_at"}

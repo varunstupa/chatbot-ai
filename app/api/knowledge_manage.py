@@ -85,6 +85,15 @@ async def delete_document(doc_id: str, scope: CallerScope = Depends(require_know
     return {"doc_id": doc_id.lower(), "deleted": True}
 
 
+@router.post("/sync")
+async def sync_documents(scope: CallerScope = Depends(require_knowledge_admin)) -> dict:
+    """Re-index every uploaded document from MongoDB ("Sync all" on the admin page)."""
+    try:
+        return await asyncio.to_thread(manage.sync_all, scope)
+    except manage.ManageError as e:
+        raise _http(e) from e
+
+
 @router.get("/documents/{doc_id}/file")
 async def download_document(doc_id: str, _: CallerScope = Depends(require_knowledge_admin)) -> Response:
     try:

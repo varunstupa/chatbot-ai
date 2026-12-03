@@ -380,3 +380,22 @@ def restore() -> dict[str, int]:
                 report["removed"] += 1
     logger.info("startup | uploaded documents restored | %s", report)
     return report
+
+
+def sync_all(scope: CallerScope) -> dict[str, Any]:
+    """Admin "Sync all": rebuild the search index of every uploaded document from MongoDB.
+
+    The same work as the startup restore (re-index live versions, finish interrupted
+    uploads, drop index entries whose record is gone), on demand. Blocking: call it in a
+    thread.
+    """
+    store = _store()
+    report = restore()
+    synced_at = utcnow().isoformat()
+    store.audit("sync", "*", scope.user_id, scope.tenant, report)
+    return {
+        "synced": report["loaded"] + report["resumed"],
+        "failed": report["failed"],
+        "removed": report["removed"],
+        "synced_at": synced_at,
+    }

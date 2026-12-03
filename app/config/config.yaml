@@ -199,6 +199,12 @@ knowledge_manage:
   admin_roles: ["super admin", "admin"]
   max_file_mb: 10
   allowed_tenants: []
+  # Original uploaded files: "mongo" or "s3". Env: KNOWLEDGE_FILE_STORE, KNOWLEDGE_S3_BUCKET,
+  # KNOWLEDGE_S3_PREFIX, AWS_REGION; keys only via AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+  file_store: "mongo"
+  s3_bucket: ""
+  s3_prefix: "assistant-documents/"
+  s3_region: ""
 logging:
   level: "INFO"
   json_format: false

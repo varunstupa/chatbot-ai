@@ -12,11 +12,15 @@ Collections (database ``knowledge_manage.database``):
   file. Files are capped at ``knowledge_manage.max_file_mb`` (at most 15), below MongoDB's
   16 MB document limit, so no GridFS is needed.
 
+With ``knowledge_manage.file_store: s3`` the original files go to an S3 bucket instead
+(``file_id`` = ``s3:<key>``); files already in ``knowledge_files`` stay readable.
+
 MongoDB is the source of truth; the registry and Chroma are rebuilt from it.
 """
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -40,9 +44,44 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+S3_PREFIX = "s3:"  # file_id of a file kept in S3: "s3:<object key>"; others are MongoDB ids
+
+
+class S3Files:
+    """Original uploaded files in an S3 bucket. Credentials come from the environment."""
+
+    def __init__(self, bucket: str, prefix: str = "", region: str = "", client: Any = None) -> None:
+        if not bucket:
+            raise ValueError("knowledge_manage.file_store is s3 but no bucket is set (KNOWLEDGE_S3_BUCKET)")
+        self.bucket = bucket
+        self.prefix = prefix.strip("/") + "/" if prefix.strip("/") else ""
+        if client is None:
+            import boto3  # only needed when S3 is used
+
+            client = boto3.client("s3", region_name=region or None)
+        self.client = client
+
+    def put(self, file_name: str, data: bytes, content_type: str, doc_id: str) -> str:
+        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in file_name) or "file"
+        key = f"{self.prefix}{doc_id}/{ObjectId()}-{safe}"
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type,
+                               Metadata={"doc_id": doc_id})
+        return S3_PREFIX + key
+
+    def get(self, key: str) -> bytes:
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except Exception as e:
+            raise KeyError(key) from e
+
+    def delete(self, key: str) -> None:
+        self.client.delete_object(Bucket=self.bucket, Key=key)
+
+
 class KnowledgeDocuments:
-    def __init__(self, db: Any) -> None:
+    def __init__(self, db: Any, files: S3Files | None = None) -> None:
         self.db = db
+        self.s3 = files  # None: original files are kept in MongoDB
 
     def ensure_indexes(self) -> None:
         docs = self.db[DOCUMENTS]
@@ -112,6 +151,8 @@ class KnowledgeDocuments:
     # ---------- original files ----------
 
     def put_file(self, file_name: str, data: bytes, content_type: str, doc_id: str) -> str:
+        if self.s3 is not None:
+            return self.s3.put(file_name, data, content_type, doc_id)
         result = self.db[FILES].insert_one({
             "doc_id": doc_id, "file_name": file_name, "content_type": content_type,
             "size": len(data), "data": Binary(data), "uploaded_at": utcnow(),
@@ -119,6 +160,10 @@ class KnowledgeDocuments:
         return str(result.inserted_id)
 
     def get_file(self, file_id: str) -> bytes:
+        if file_id.startswith(S3_PREFIX):
+            if self.s3 is None:
+                raise KeyError(file_id)  # stored in S3, but S3 is not configured now
+            return self.s3.get(file_id[len(S3_PREFIX):])
         found = self.db[FILES].find_one({"_id": ObjectId(file_id)}, {"data": 1})
         if found is None:
             raise KeyError(file_id)
@@ -128,6 +173,10 @@ class KnowledgeDocuments:
         if not file_id:
             return
         try:
+            if file_id.startswith(S3_PREFIX):
+                if self.s3 is not None:
+                    self.s3.delete(file_id[len(S3_PREFIX):])
+                return
             self.db[FILES].delete_one({"_id": ObjectId(file_id)})
         except Exception:
             logger.warning("knowledge_file_delete_failed | file_id=%s", file_id)
@@ -161,11 +210,26 @@ def start() -> KnowledgeDocuments | None:
     _client = MongoClient(uri, serverSelectionTimeoutMS=3000, tz_aware=True)
     db = _client[cfg.database]
     db.command("ping")
-    store = KnowledgeDocuments(db)
+    store = KnowledgeDocuments(db, _s3_files())
     store.ensure_indexes()
     _store = store
     logger.info("startup | knowledge documents on MongoDB database %s", cfg.database)
     return store
+
+
+def _s3_files() -> S3Files | None:
+    """S3 store for original files when configured (env overrides the config file)."""
+    cfg = get_settings().knowledge_manage
+    mode = (os.environ.get("KNOWLEDGE_FILE_STORE") or cfg.file_store).strip().lower()
+    if mode != "s3":
+        return None
+    files = S3Files(
+        bucket=(os.environ.get("KNOWLEDGE_S3_BUCKET") or cfg.s3_bucket).strip(),
+        prefix=os.environ.get("KNOWLEDGE_S3_PREFIX") or cfg.s3_prefix,
+        region=(os.environ.get("AWS_REGION") or cfg.s3_region).strip(),
+    )
+    logger.info("startup | uploaded files go to S3 bucket %s", files.bucket)
+    return files
 
 
 def use(store: KnowledgeDocuments | None) -> None:

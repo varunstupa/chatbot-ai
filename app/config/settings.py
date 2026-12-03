@@ -631,6 +631,15 @@ class KnowledgeManageConfig(BaseModel):
     max_file_mb: float = Field(default=10, gt=0, le=15)
     # Tenant names an upload may be given. Empty: any well-formed tenant name is accepted.
     allowed_tenants: list[str] = Field(default_factory=list)
+    # Where the original uploaded files are kept: "mongo" (knowledge_files collection) or
+    # "s3" (s3_bucket, under s3_prefix). The text and chunks always stay in MongoDB.
+    # AWS credentials come from the environment (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+    # or an instance role), never from this file. Env overrides: KNOWLEDGE_FILE_STORE,
+    # KNOWLEDGE_S3_BUCKET, KNOWLEDGE_S3_PREFIX, AWS_REGION.
+    file_store: Literal["mongo", "s3"] = "mongo"
+    s3_bucket: str = ""
+    s3_prefix: str = "assistant-documents/"
+    s3_region: str = ""
 
 
 class LangSmithConfig(BaseModel):
