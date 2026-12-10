@@ -240,7 +240,7 @@ messages:
 # go to LangSmith, no user id. Also needs LANGSMITH_API_KEY in .env. Do not set LANGSMITH_TRACING:
 # that would also send the public chat.
 langsmith:
-  enabled: false
+  enabled: true   # admin chat traces -> project below (needs LANGSMITH_API_KEY in .env)
   project: "stupa-admin-chat"
   endpoint: "https://api.smith.langchain.com"  # EU workspaces: https://eu.api.smith.langchain.com
 
