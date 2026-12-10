@@ -249,7 +249,7 @@ langsmith:
 chat_limits:
   mode: "off"              # off | observe (count, never refuse) | enforce
   timezone: "Asia/Kolkata"
-  default: { daily: 50, weekly: 200, monthly: 600 }
+  default: { daily: 500, weekly: 3500, monthly: 15000 }
   tenants: {}
   roles: {}
   exempt_roles: []
