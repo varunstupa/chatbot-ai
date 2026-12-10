@@ -192,6 +192,8 @@ llm:
   # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
   local_reasoning: false
   local_keep_alive: "30m"
+  # Hard cap per answer (~0.1 s per token on CPU); the longest answer in eval_answers was ~300.
+  local_num_predict: 350
 
 # Admin-chat questions and answers, per tenant and session (app/services/chat_store.py).
 # Local MongoDB: mongod --dbpath <folder> --bind_ip 127.0.0.1 (see README).

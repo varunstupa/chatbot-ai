@@ -77,6 +77,7 @@ def _build_llm(temperature: float | None = None):
         temperature=s.llm.temperature if temperature is None else temperature,
         keep_alive=s.llm.local_keep_alive,
         reasoning=s.llm.local_reasoning,
+        num_predict=s.llm.local_num_predict,
     )
 
 

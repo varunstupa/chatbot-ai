@@ -535,6 +535,9 @@ class AppChatConfig(BaseModel):
             "above your answer: do not repeat where the page is, continue with the answer itself. "
             "Never tell the user to go to the screen they are on.\n"
             "{type_rules}\n"
+            "Answer only what the Question asks. Leave out statuses, options, modes and cases the "
+            "Question does not ask about. Keep it short: under 120 words, unless the Question asks "
+            "for a list or for steps.\n"
             "Call on and off controls toggles. Never write the word switch.\n"
             "Write the entire answer in {language}. Keep numbers and exact values unchanged. "
             "No headings and no code blocks.\n"
@@ -551,7 +554,7 @@ class AppChatConfig(BaseModel):
                       "describes for it, as numbered steps in the order the page shows them. Name the "
                       "page only as its passage's 'Where it is in the app' says; never make up a path.",
             "problem": "The user reports a problem. Use only a passage about the same feature the "
-                       "Question names. First state the cause that passage gives. If it also gives "
+                       "Question names. First state only the causes that lead to the state the Question names. If it also gives "
                        "steps to fix it, list them as numbered steps; if it gives none, stop after the "
                        "cause. Never invent a cause or a fix.",
             "where-is": "The user asks where something is. Answer in one or two sentences with the "
@@ -582,6 +585,9 @@ class LLMConfig(BaseModel):
     # Thinking models (qwen3.5) reason before answering unless told not to; on CPU
     # that takes minutes per answer. None leaves it to the model's default.
     local_reasoning: Optional[bool] = False
+    # Most tokens one answer may have (Ollama num_predict). On CPU every token costs about
+    # 0.1 s, so this caps a runaway answer; None: no limit.
+    local_num_predict: Optional[int] = Field(default=None, gt=0)
 
     @field_validator("provider")
     @classmethod
