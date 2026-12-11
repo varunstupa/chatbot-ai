@@ -29,6 +29,10 @@ def _default_config_path() -> Path:
         candidate = base / "config.production.yaml"
         if candidate.is_file():
             return candidate
+    elif app_env == "website":
+        candidate = base / "config.website.yaml"
+        if candidate.is_file():
+            return candidate
     elif app_env == "development":
         candidate = base / "config.development.yaml"
         if candidate.is_file():
@@ -101,6 +105,9 @@ class AppInfo(BaseModel):
 class ServerConfig(BaseModel):
     host: str
     port: int = Field(ge=1, le=65535)
+    # "full": every API (admin app chat + public website). "website": only the public website
+    # APIs (/stupa-chat, /query, /upload, /voice, /crawl, /health); the admin APIs are not mounted.
+    profile: Literal["full", "website"] = "full"
 
 
 class PathsConfig(BaseModel):
@@ -124,6 +131,10 @@ class VectorStoreConfig(BaseModel):
     collection_name: str
     persist_directory: str
     top_k: int = Field(ge=1, le=100)
+    # Website store only: keyword (BM25) matches join the semantic results, so exact words
+    # ("COO", "HR", names, "pay-per-view") are found. keyword_pool = most passages it adds.
+    keyword_search: bool = False
+    keyword_pool: int = Field(default=3, ge=0, le=20)
 
 
 class RAGConfig(BaseModel):
@@ -588,6 +599,9 @@ class LLMConfig(BaseModel):
     # Most tokens one answer may have (Ollama num_predict). On CPU every token costs about
     # 0.1 s, so this caps a runaway answer; None: no limit.
     local_num_predict: Optional[int] = Field(default=None, gt=0)
+    # CPU threads per answer (Ollama num_thread). Set it when Ollama has only part of the
+    # server's cores (a CPU-limited container); None: Ollama's default (all physical cores).
+    local_num_thread: Optional[int] = Field(default=None, gt=0)
 
     @field_validator("provider")
     @classmethod

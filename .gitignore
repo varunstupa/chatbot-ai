@@ -1,4 +1,5 @@
 .env
+.env.website
 data/chroma/
 data/chroma_website/
 data/chroma_kb*/

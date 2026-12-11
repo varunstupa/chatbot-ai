@@ -118,6 +118,7 @@ def make_turn_fn(rag: Any, cfg: VoiceConfig, *, demo: Any = demo_booking) -> Tur
             prompt_template=cfg.voice_prompt_template,
             no_answer_text=cfg.no_answer_text,
             use_history=True,
+            website_cleanup=True,
         ):
             kind = ev.get("type")
             if kind == "token":

@@ -8,11 +8,12 @@
  *        CLICK_REVEAL (default on; "0" = skip clicking cards that open panels/sidebars),
  *        CRAWL_SETTLE_MS (default 3500) — post-load wait for SPA paint.
  *        SKIP_SITEMAP=1 — skip /sitemap.xml seeding.
+ *        CRAWL_FOOTER (default on; "0" = do not index the site footer once as <origin>/#footer).
  *        CRAWL_SINGLE_PAGE=1 — only the URL you pass (no sitemap, no following links).
  */
 
 import { PlaywrightCrawler, EnqueueStrategy, log } from "crawlee";
-import { revealClickPanels } from "./reveal.js";
+import { revealClickPanels, revealTextToggles } from "./reveal.js";
 
 const DEBUG =
   process.env.DEBUG === "1" || process.env.STUPA_DEBUG === "1";
@@ -238,16 +239,25 @@ const LINK_EXCLUDE = [
   "**/*.pptx",
 ];
 
+// The footer (contact details, addresses) is the same on every page: it is stripped from
+// each page and indexed once, as its own entry, from the first page that has one.
+const CRAWL_FOOTER = process.env.CRAWL_FOOTER !== "0" && process.env.CRAWL_FOOTER !== "false";
+let footerIngested = false;
+
 function cleanText(raw) {
   if (!raw) return "";
   // Truncated captions can leave half an emoji (lone surrogate), which is not valid
   // UTF-8 JSON and makes /ingest-website reject the whole page.
   const wellFormed = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
+  // Carousels and mobile/desktop copies repeat whole blocks: keep the first copy of each
+  // longer line (short labels such as "Players" may repeat legitimately).
+  const seenLong = new Set();
   return wellFormed
     .replace(/\u00a0/g, " ")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
+    .filter((l) => l.length < 40 || (!seenLong.has(l) && seenLong.add(l)))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -259,22 +269,53 @@ const SETTLE_MS = Math.max(
   parseInt(process.env.CRAWL_SETTLE_MS || "3500", 10),
 );
 
-/** Read DOM text; retry once if the client router replaces the document mid-run. */
+/**
+ * Scroll through the page (count-up numbers and lazy sections start when they become
+ * visible), then wait until the numbers on the page stop changing, so animated counters
+ * are read at their final value ("23k+", not "9k+" half-way).
+ */
+async function settleAnimatedContent(page) {
+  await scrollPageForLazyLinks(page);
+  const digits = () =>
+    page.evaluate(() => ((document.body?.innerText || "").match(/\d[\d.,]*/g) || []).join(" "));
+  let prev = await digits().catch(() => "");
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const now = await digits().catch(() => "");
+    if (now === prev) return;
+    prev = now;
+  }
+}
+
+/**
+ * Read DOM text; retry once if the client router replaces the document mid-run.
+ * Returns { text, footer }: the page text without nav/footer, and the footer text.
+ */
 async function extractVisibleText(page, lg, url) {
   const runEvaluate = () =>
     page.evaluate(() => {
+      const footer = [...document.querySelectorAll("footer")]
+        .map((el) => (el.innerText || "").trim())
+        .filter(Boolean)
+        .join("\n");
       const strip = document.querySelectorAll(
         "nav, footer, script, style, noscript, iframe, svg, header[role='banner'], .cookie, #cookie",
       );
       strip.forEach((el) => el.remove());
 
+      // Outermost blocks only: a <section> inside <main>, or a <p> inside a picked
+      // <section>, is already part of its parent's text (reading both stored every page
+      // two or three times, and the copies crowded the search results).
       const pick = [];
+      const picked = [];
       const seen = new Set();
       const add = (el) => {
+        if (picked.some((p) => p.contains(el))) return;
         const t = (el.innerText || "").trim();
         if (t && t.length > 2 && !seen.has(t)) {
           seen.add(t);
           pick.push(t);
+          picked.push(el);
         }
       };
 
@@ -300,7 +341,7 @@ async function extractVisibleText(page, lg, url) {
         }
       }
 
-      return joined;
+      return { text: joined, footer };
     });
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -322,6 +363,29 @@ async function extractVisibleText(page, lg, url) {
 }
 
 let pagesDone = 0;
+
+/** POST one page to /ingest-website; true when it was indexed. */
+async function postPage(url, content, lg) {
+  try {
+    const res = await fetch(INGEST_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, content }),
+    });
+    if (res.ok) return true;
+    const errText = await res.text().catch(() => "");
+    lg.error(`[crawler] ingest HTTP ${res.status} ${url}: ${errText.slice(0, 200)}`);
+  } catch (e) {
+    const code = e?.cause?.code || e?.code || "";
+    const msg = e?.message || String(e);
+    lg.error(`[crawler] ingest fetch failed (${INGEST_URL}): ${msg}` + (code ? ` [${code}]` : ""));
+    lg.error(
+      "[crawler] hint: start FastAPI on the ingest URL, e.g. " +
+        "uvicorn app.main:app --host 0.0.0.0 --port 8000",
+    );
+  }
+  return false;
+}
 
 const crawler = new PlaywrightCrawler({
   maxRequestsPerCrawl: EFFECTIVE_MAX_PAGES,
@@ -356,18 +420,16 @@ const crawler = new PlaywrightCrawler({
     }
     await new Promise((r) => setTimeout(r, SETTLE_MS));
 
-    if (SINGLE_PAGE) {
-      await scrollPageForLazyLinks(page);
-      await new Promise((r) => setTimeout(r, 1500));
-    }
+    await settleAnimatedContent(page);
 
     let raw;
+    let footer = "";
     try {
-      raw = await extractVisibleText(page, lg, url);
+      ({ text: raw, footer } = await extractVisibleText(page, lg, url));
       const short = !raw || raw.trim().length < 200;
       if (short) {
         await new Promise((r) => setTimeout(r, 2000));
-        raw = await extractVisibleText(page, lg, url);
+        ({ text: raw, footer } = await extractVisibleText(page, lg, url));
       }
     } catch (e) {
       lg.warning(`[crawler] extract failed ${url}: ${e?.message || e}`);
@@ -381,40 +443,33 @@ const crawler = new PlaywrightCrawler({
       } catch (e) {
         lg.warning(`[crawler] click-to-reveal failed ${url}: ${e?.message || e}`);
       }
+      try {
+        const toggled = await revealTextToggles(page, lg);
+        if (toggled) raw = `${raw || ""}${toggled}`;
+      } catch (e) {
+        lg.warning(`[crawler] text toggles failed ${url}: ${e?.message || e}`);
+      }
+    }
+
+    const footerText = cleanText(footer);
+    if (CRAWL_FOOTER && !footerIngested && footerText.length > 40) {
+      footerIngested = true;
+      const footerUrl = `${new URL(url).origin}/#footer`;
+      const ok = await postPage(
+        footerUrl,
+        `Contact details, addresses and links shown in the footer of every page of ${new URL(url).host}:\n\n${footerText}`,
+        lg,
+      );
+      if (ok) lg.info(`[crawler] ingested site footer as ${footerUrl}`);
     }
 
     const content = cleanText(raw);
     if (!content) {
       lg.warning(`[crawler] no text extracted: ${url}`);
-    } else {
-      try {
-        const res = await fetch(INGEST_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url, content }),
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => "");
-          lg.error(
-            `[crawler] ingest HTTP ${res.status} ${url}: ${errText.slice(0, 200)}`,
-          );
-        } else {
-          pagesDone += 1;
-          dbg("ingested", pagesDone, url);
-          lg.info(`[crawler] ingested pages=${pagesDone} url=${url}`);
-        }
-      } catch (e) {
-        const code = e?.cause?.code || e?.code || "";
-        const msg = e?.message || String(e);
-        lg.error(
-          `[crawler] ingest fetch failed (${INGEST_URL}): ${msg}` +
-            (code ? ` [${code}]` : ""),
-        );
-        lg.error(
-          "[crawler] hint: start FastAPI on the ingest URL, e.g. " +
-            "uvicorn app.main:app --host 0.0.0.0 --port 8000",
-        );
-      }
+    } else if (await postPage(url, content, lg)) {
+      pagesDone += 1;
+      dbg("ingested", pagesDone, url);
+      lg.info(`[crawler] ingested pages=${pagesDone} url=${url}`);
     }
 
     await new Promise((r) => setTimeout(r, 300));

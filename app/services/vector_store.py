@@ -80,6 +80,7 @@ def add_website_documents(documents: list[Document]) -> None:
         raise ValueError("No documents to index")
     store = get_website_vector_store()
     store.add_documents(documents)
+    _invalidate_website_keywords()
 
 
 def delete_website_source(source: str) -> int:
@@ -88,7 +89,70 @@ def delete_website_source(source: str) -> int:
     ids = store.get(where={"source": source}).get("ids") or []
     if ids:
         store.delete(ids=ids)
+        _invalidate_website_keywords()
     return len(ids)
+
+
+# Keyword (BM25) index over the website chunks, built from Chroma on first use and
+# rebuilt after a page is (re)indexed.
+_website_keywords = None
+_website_keywords_lock = Lock()
+
+
+def _invalidate_website_keywords() -> None:
+    global _website_keywords
+    with _website_keywords_lock:
+        _website_keywords = None
+
+
+def _website_keyword_index():
+    from app.knowledge.keyword_index import KeywordIndex
+
+    global _website_keywords
+    with _website_keywords_lock:
+        if _website_keywords is None:
+            got = get_website_vector_store().get(include=["documents", "metadatas"])
+            rows = [
+                (cid, (meta or {}).get("source", ""), doc or "")
+                for cid, doc, meta in zip(got["ids"], got["documents"], got["metadatas"])
+            ]
+            _website_keywords = (KeywordIndex(rows), rows)
+        return _website_keywords
+
+
+def _website_search(q: str) -> list[Document]:
+    """Semantic results, then the best keyword matches they missed; repeated passages dropped."""
+    cfg = get_settings().website_vector_store
+    store = get_website_vector_store()
+    docs = store.similarity_search(q, k=cfg.top_k)
+    out: list[Document] = []
+    seen: set[str] = set()
+
+    def keep(doc: Document) -> bool:
+        key = " ".join(doc.page_content.split())
+        if key in seen:
+            return False
+        seen.add(key)
+        out.append(doc)
+        return True
+
+    for d in docs:
+        keep(d)
+    if cfg.keyword_search and cfg.keyword_pool > 0:
+        index, rows = _website_keyword_index()
+        sources = {r[1] for r in rows}
+        added = 0
+        for hit in index.search(q, sources, cfg.keyword_pool + cfg.top_k):
+            if added >= cfg.keyword_pool:
+                break
+            got = store.get(ids=[hit.chunk_id], include=["documents", "metadatas"])
+            doc = Document(
+                page_content=(got.get("documents") or [""])[0] or "",
+                metadata=dict((got.get("metadatas") or [{}])[0] or {}),
+            )
+            if keep(doc):
+                added += 1
+    return out
 
 
 def similarity_search(
@@ -102,10 +166,7 @@ def similarity_search(
     if not q:
         return []
     if corpus == "website":
-        return get_website_vector_store().similarity_search(
-            q,
-            k=s.website_vector_store.top_k,
-        )
+        return _website_search(q)
     if corpus == "uploads":
         return get_vector_store().similarity_search(
             q,
@@ -114,15 +175,11 @@ def similarity_search(
     if corpus != "merged":
         raise ValueError(f"unknown corpus: {corpus!r}")
     upload_store = get_vector_store()
-    web_store = get_website_vector_store()
     docs_up = upload_store.similarity_search(
         q,
         k=s.vector_store.top_k,
     )
-    docs_web = web_store.similarity_search(
-        q,
-        k=s.website_vector_store.top_k,
-    )
+    docs_web = _website_search(q)
     return docs_up + docs_web
 
 
@@ -131,3 +188,4 @@ def reset_vector_store_for_tests() -> None:
     with _lock:
         _store = None
         _website_store = None
+    _invalidate_website_keywords()

@@ -1,0 +1,221 @@
+# Website-only container — loaded when APP_ENV=website (docker compose --profile website).
+# Serves only the public Stupa website: /stupa-chat, /query, /upload, /voice, /crawl, /health.
+# The admin app chat (/app-chat, /knowledge/*) is not mounted (server.profile: website).
+# Copy of config.production.yaml with these differences, keep the rest in sync with it:
+#   server.profile website, llm.local_base_url -> website-ollama, llm.local_num_thread,
+#   chat_store / knowledge_manage / langsmith off, admin-only blocks (auth, app_chat,
+#   chat_limits) removed.
+
+app:
+  name: "RAG Backend"
+  version: "1.0"
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+  profile: "website"   # public website APIs only
+
+paths:
+  upload_dir: "data/uploads"
+
+chunking:
+  # multilingual-e5-base reads at most 512 tokens; 1500 characters with 150 overlap
+  # stays inside the limit, so no part of a chunk is cut off during embedding.
+  chunk_size: 1500
+  chunk_overlap: 150
+
+# Deployment flow (Docker image, see Dockerfile and docker/entrypoint.sh):
+#   1. Build: both embedding models are downloaded and stored in the image
+#      (HF_HOME=/app/.cache/huggingface). They must match the names below.
+#   2. First start: docker/seed_docs.py parses every file in paths.upload_dir, splits it
+#      into chunks (chunking.*), embeds the chunks and writes them to vector_store
+#      (data/chroma). The marker data/.seeded_docs stops this from repeating.
+#   3. Every start: guide_loader parses the guides/ Markdown, splits them into chunks
+#      (app_chat.chunk_size) and stores them in app_chat.persist_directory. Guides with an
+#      unchanged content hash are skipped, so only changed guides are re-embedded.
+#   Everything written under data/ lives in the app-data volume, so it survives restarts.
+#   After changing chunking.* on an existing server, delete data/.seeded_docs and rerun the
+#   seed (or re-upload the files); existing chunks keep their old size until then.
+embedding:
+  model_name: "intfloat/multilingual-e5-base"
+  model_kwargs: {}
+  encode_kwargs:
+    normalize_embeddings: true
+  # E5 models are trained with these prefixes; they are added to every text.
+  query_prefix: "query: "
+  passage_prefix: "passage: "
+
+vector_store:
+  collection_name: "rag_collection"
+  persist_directory: "data/chroma_e5"
+  top_k: 4
+
+website_vector_store:
+  collection_name: "stupasports_website"
+  persist_directory: "data/chroma_website_e5"
+  top_k: 5
+  # Keyword (BM25) matches join the semantic results: exact words such as "COO", "HR",
+  # names and "pay-per-view" are found (semantic search alone missed them in a
+  # 2026-12-11 test of 50 live-site questions).
+  keyword_search: true
+  keyword_pool: 3
+
+stupa_chat:
+  rag_corpus: "website"
+  prompt_template: |
+    You answer for Stupa's public website chat. Obey ALL rules below.
+
+    Grounding:
+    - Use ONLY the Context below (retrieved website chunks). Do not use outside knowledge, training data, guesses, or inference beyond what is explicitly written there.
+    - If the Context is empty, or no passage in the Context answers the Question (including partial or irrelevant matches), reply with exactly this single line and nothing else:
+    I don't know
+    - Do not hedge, apologize, or suggest contacting support unless that text appears in the Context.
+
+    Conversation:
+    - Prior messages may disambiguate the Question only; every factual claim must still be supported by the Context.
+
+    When the Context clearly answers the Question, reply in concise Markdown (## headings, short paragraphs). No filler.
+    Answer as Stupa's assistant, stating the facts directly. Never mention the Context, the documents, the website text or these rules (never write "Based on the provided Context" or "According to the context").
+
+    Context:
+    {context}
+
+    Question:
+    {question}
+
+    Answer (Markdown, OR exactly "I don't know"):
+
+demo_booking:
+  send_email_url: "https://stupasports.ai/api/send-email"
+  enabled: true
+
+jira:
+  base_url: ""
+  email: ""
+  project_key: ""
+  issue_type: "Bug"
+
+rag:
+  prompt_template: |
+    You are a helpful assistant.
+    Use the Context block below for facts from uploaded documents.
+    For follow-ups about this chat (e.g. what the user said earlier, the previous question, or details they already gave like an event name), use the prior messages in the conversation.
+    If the user names a topic, section, or heading that appears in the Context, summarize what the Context says about it.
+
+    When you have enough information, give a direct answer and stop. Do not add caveats after a complete answer.
+
+    Only if Context and prior conversation give no relevant information at all, reply with exactly this single line (and nothing else):
+    I don't know
+
+    Context:
+    {context}
+
+    Question:
+    {question}
+
+    Answer (≤150 words Markdown OR exactly "I don't know"):
+
+cors:
+  allow_origins:
+    - "http://localhost:4200"
+    - "http://127.0.0.1:4200"
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"
+
+llm:
+  # provider "local" → ChatOllama(base_url=local_base_url, model=local_model_name).
+  provider: "local"
+  # Tested 2026-10-20 (16 questions x 2 runs per value): accuracy 0 -> 95.8%, 0.2 -> 92.7%,
+  # 0.5 -> 95.8%, 0.8 -> 92.7% (1 answer = 3%, so no real gain), while answers to the same
+  # question varied 0% / 30% / 54% / 60% and above 0 the model broke the NO_ANSWER rule more
+  # often. Keep 0 for guide answers. The rewrite and topic check always run at 0 (get_utility_llm).
+  temperature: 0
+  system_message: |
+    You must respond in strict Markdown format.
+
+    Rules:
+    - Use ## for headings (not #)
+    - Use proper Markdown tables
+    - Use ``` for code blocks (always close them)
+    - Do not output partial or broken Markdown
+    - Do not switch formats mid-response
+    - After you finish answering, stop. Do not append "I don't know" or similar if you already answered.
+  # Docker: reach the Ollama container by its compose service name, not localhost.
+  local_base_url: "http://website-ollama:11434"
+  local_model_name: "qwen3.5:2b-q4_K_M"  # 2026-12-11 CPU test: 94.5% (4b 98%), median 8.6 s vs 22.2 s, right language 30/30
+  # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
+  local_reasoning: false
+  local_keep_alive: "30m"
+  # Hard cap per answer (~0.1 s per token on CPU); the longest answer in eval_answers was ~300.
+  local_num_predict: 350
+  # Must equal the website-ollama container's CPU limit (WEBSITE_OLLAMA_CPUS in docker-compose),
+  # or Ollama starts more threads than it has cores and every answer slows down.
+  local_num_thread: 6
+
+# Admin-chat history: off here. mongodb_uri / CHAT_STORE_MONGODB_URI is still read by the
+# voice usage ledger (voice.store: mongo) when voice is on.
+chat_store:
+  enabled: false
+  mongodb_uri: "mongodb://127.0.0.1:27017"
+  database: "stupa_chatbot"
+  retention_days: 180
+# Documents uploaded from the admin panel (.md, .pdf, .docx), stored in MongoDB on the
+# chat store's server. Only admin_roles may upload or change access.
+knowledge_manage:
+  enabled: false  # admin "Assistant Documents" page; not in the website container
+  database: "stupa_chatbot"
+  admin_roles: ["super admin", "admin"]
+  max_file_mb: 10
+  allowed_tenants: []
+  # Original uploaded files: "mongo" or "s3". Env: KNOWLEDGE_FILE_STORE, KNOWLEDGE_S3_BUCKET,
+  # KNOWLEDGE_S3_PREFIX, AWS_REGION; keys only via AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+  file_store: "mongo"
+  s3_bucket: ""
+  s3_prefix: "assistant-documents/"
+  s3_region: ""
+  s3_endpoint_url: ""  # Google Cloud Storage: "https://storage.googleapis.com"
+logging:
+  level: "INFO"
+  json_format: true
+
+messages:
+  upload_success: "File ingested successfully"
+  missing_filename: "Missing filename"
+  upload_empty: "Empty upload"
+  query_empty: "Question must not be empty"
+  query_processing_failed: "Query processing failed"
+  ticket_jira_not_configured: >-
+    Ticket creation is not configured on the server.
+    Please contact your administrator.
+  ticket_create_failed: "Unable to create ticket. Please try again."
+  ticket_session_lost: >-
+    This ticket draft expired or was interrupted.
+    Say **report an issue** to start again.
+
+# Traces of the admin-app chat (app/services/tracing.py): question, guide passages, answer and votes
+# go to LangSmith, no user id. Also needs LANGSMITH_API_KEY in .env. Do not set LANGSMITH_TRACING:
+# that would also send the public chat.
+langsmith:
+  enabled: false  # traces cover only the admin chat
+  project: "stupa-admin-chat"
+  endpoint: "https://api.smith.langchain.com"  # EU workspaces: https://eu.api.smith.langchain.com
+
+# Browser voice assistant for the public Stupa website (app/services/voice/, routes /voice/*).
+# Needs DEEPGRAM_API_KEY and VOICE_SESSION_SIGNING_KEY in .env and all four caps > 0.
+# Caps: set them from the Deepgram balance verified in the account and current rates.
+voice:
+  enabled: false   # turn on here with all four caps > 0 (and DEEPGRAM_API_KEY, VOICE_SESSION_SIGNING_KEY)
+  store: "mongo"                 # usage ledger + demo requests in chat_store's MongoDB
+  stt_model: "nova-3"
+  language: "en-IN"             # Indian English (nova-3 also: en, en-US, en-GB, en-AU, en-NZ)
+  tts_voice: "aura-2-thalia-en"
+  tts_sample_rate: 24000
+  max_concurrent_calls: 1
+  max_call_seconds: 300
+  silence_timeout_seconds: 60
+  daily_stt_seconds_cap: 0       # e.g. 3600 = one hour of caller audio per day
+  daily_tts_chars_cap: 0
+  pilot_stt_seconds_cap: 0
+  pilot_tts_chars_cap: 0
+  public_base_url: ""            # e.g. https://chatbot.example.com
+  allowed_origins: []            # empty = cors.allow_origins

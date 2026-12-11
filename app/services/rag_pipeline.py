@@ -78,6 +78,7 @@ def _build_llm(temperature: float | None = None):
         keep_alive=s.llm.local_keep_alive,
         reasoning=s.llm.local_reasoning,
         num_predict=s.llm.local_num_predict,
+        num_thread=s.llm.local_num_thread,
     )
 
 
@@ -260,6 +261,75 @@ _TRAILING_IDK = (
 # Minimum chars left after strip (avoid gutting short or empty replies).
 _MIN_KEPT_AFTER_STRIP = 20
 
+# Website chat only (website_cleanup): small models often explain a missing answer
+# ("the Context has no mention of X ...") instead of replying "I don't know". Such
+# replies are replaced by the no-answer text.
+_IDK_ANY = re.compile(r"\bI\s+(?:do\s+not|don'?t)\s+know\b", re.IGNORECASE)
+_IDK_START = re.compile(
+    r"^(?:#{1,6}[^\n]*\n+)?\W*I\s+(?:do\s+not|don'?t)\s+know\b", re.IGNORECASE
+)
+_CONTEXT_REFUSAL = re.compile(
+    r"\bno\s+(?:mention|information|details?)\s+(?:of|about|on|regarding)\b"
+    r"|\b(?:provided\s+)?(?:context|text|documents?|passages?)\b[^.\n]{0,40}?"
+    r"\b(?:does\s+not|doesn'?t|do\s+not|don'?t|contains?\s+no|has\s+no|says\s+nothing)\b"
+    r"|\bnot\s+(?:mentioned|provided|found|available|specified|defined|stated)\s+in\s+the\s+"
+    r"(?:provided\s+)?(?:context|text|documents?|passages?)\b"
+    # "does not provide a publicly listed phone number on its website",
+    # "does not specifically mention line calls in the provided context"
+    r"|\b(?:does\s+not|doesn'?t|do\s+not|don'?t)\s+(?:specifically\s+|explicitly\s+|publicly\s+)?"
+    r"(?:mention|provide|list|specify|state|contain|include|share|disclose)\b[^.\n]{0,80}?"
+    r"\b(?:in|on|from|within)\s+(?:the\s+|its\s+)?(?:provided\s+|given\s+)?"
+    r"(?:context|website|text|documents?|passages?)\b",
+    re.IGNORECASE,
+)
+# Characters held back before streaming starts, so a refusal is caught before it shows.
+_REFUSAL_HOLD_CHARS = 120
+
+
+def _starts_as_refusal(text: str) -> bool:
+    """True once the reply so far is clearly a refusal (checked while streaming)."""
+    t = (text or "").strip()
+    return bool(_IDK_START.match(t) or _CONTEXT_REFUSAL.search(t))
+
+
+def _is_refusal(text: str) -> bool:
+    """True when the whole reply (trailing "I don't know" already stripped) is a refusal."""
+    return _starts_as_refusal(text) or bool(_IDK_ANY.search(text or ""))
+
+
+# "Based on the provided Context, X is ...": the model echoing its prompt. Removed
+# (website_cleanup) at a line or sentence start, with the next letter capitalised, and
+# as a mid-sentence aside (", according to the context,").
+_CONTEXT_REF = (
+    r"(?:based\s+on|according\s+to|as\s+per|from)\s+(?:the\s+)?(?:provided\s+|given\s+|above\s+)?"
+    r"(?:context|text|information|documents?|passages?|website\s+text)(?:\s+(?:provided|given|above))?"
+)
+_CONTEXT_LEAD = re.compile(
+    r"(^[ \t]*(?:[-*]\s+)?|[.!?:][ \t]+)" + _CONTEXT_REF + r"\s*[,:]\s*((?:\*\*|__)?)([a-z]?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CONTEXT_ASIDE = re.compile(r",\s*" + _CONTEXT_REF + r"\s*(?=[,.;])", re.IGNORECASE)
+
+
+def _strip_context_lead(text: str) -> str:
+    """Remove "Based on the provided Context," mentions; capitalise what follows a removed lead."""
+    out = _CONTEXT_LEAD.sub(lambda m: m.group(1) + m.group(2) + m.group(3).upper(), text or "")
+    return _CONTEXT_ASIDE.sub("", out)
+
+
+def _clean_website_answer(text: str, idk: str) -> str:
+    """Website reply after the model: a refusal becomes ``idk``; context mentions go."""
+    if _is_refusal(text):
+        return idk
+    return _strip_context_lead(text)
+
+
+def _record_turn(session_id: str, question: str, answer: str) -> None:
+    """Store a turn whose model stream was stopped early (the chain did not save it)."""
+    hist = get_message_history(session_id)
+    hist.add_user_message(question)
+    hist.add_ai_message(answer)
+
 
 def _strip_spurious_trailing_idk(text: str) -> str:
     """
@@ -342,6 +412,7 @@ def answer_question(
     retriever: Retriever | None = None,
     no_answer_text: str | None = None,
     use_history: bool = True,
+    website_cleanup: bool = False,
 ) -> tuple[str, list[dict]]:
     if not (session_id or "").strip():
         raise ValueError("session_id must be non-empty")
@@ -378,6 +449,8 @@ def answer_question(
             raise RuntimeError(_friendly_llm_error_message(e)) from e
         raise
     text = _strip_spurious_trailing_idk(_invoke_answer_text(response))
+    if website_cleanup:
+        text = _clean_website_answer(text, no_answer_text or "I don't know")
     _apply_stripped_answer_to_history(sid, text)
     logger.info(
         "rag_query_complete",
@@ -395,6 +468,7 @@ async def stream_answer(
     retriever: Retriever | None = None,
     no_answer_text: str | None = None,
     use_history: bool = True,
+    website_cleanup: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield SSE payloads; history commits when ``astream`` completes.
 
@@ -403,6 +477,10 @@ async def stream_answer(
 
     Final ``done`` may include ``answer`` (canonical text) if trailing disclaimers
     were removed—clients may replace the assembled token buffer with it.
+
+    ``website_cleanup``: the first characters are held back until the reply is clearly
+    not a refusal; a refusal stops the model and only the no-answer text is sent.
+    "Based on the provided Context," openings are removed (later ones via ``done.answer``).
     """
     if not (session_id or "").strip():
         raise ValueError("session_id must be non-empty")
@@ -434,13 +512,27 @@ async def stream_answer(
     )
     chain = get_chain_with_history()
     cfg = {"configurable": {"session_id": sid}}
+    idk = no_answer_text or "I don't know"
     accumulated: list[str] = []
+    holding = website_cleanup  # tokens are sent only once this is False
+    refused = False
+    stream = chain.astream(payload, config=cfg)
     try:
-        async for chunk in chain.astream(payload, config=cfg):
+        async for chunk in stream:
             text = _stream_chunk_text(chunk)
-            if text:
-                accumulated.append(text)
+            if not text:
+                continue
+            accumulated.append(text)
+            if not holding:
                 yield {"type": "token", "text": text}
+                continue
+            so_far = "".join(accumulated)
+            if _starts_as_refusal(so_far):
+                refused = True
+                break  # stop the model: the explanation is never shown
+            if len(so_far) >= _REFUSAL_HOLD_CHARS:
+                holding = False
+                yield {"type": "token", "text": _strip_context_lead(so_far)}
     except Exception as e:
         if _is_backend_llm_error(e):
             logger.exception("stream_failed_llm_backend")
@@ -452,9 +544,27 @@ async def stream_answer(
             logger.exception("stream_failed", extra={"error": str(e)})
             yield {"type": "error", "message": str(e)}
         return
+    finally:
+        await stream.aclose()  # closes the Ollama request, so generation stops
+
+    if refused:
+        yield {"type": "token", "text": idk}
+        _record_turn(sid, q, idk)
+        logger.info(
+            "rag_stream_complete",
+            extra={"question_len": len(q), "sources": len(sources), "refusal": True},
+        )
+        yield {"type": "done"}
+        return
 
     full = "".join(accumulated)
     cleaned = _strip_spurious_trailing_idk(full)
+    if website_cleanup:
+        cleaned = _clean_website_answer(cleaned, idk)
+    if holding:
+        # Short reply that ended while held back: nothing was sent yet.
+        yield {"type": "token", "text": cleaned}
+        full = cleaned
     _apply_stripped_answer_to_history(sid, cleaned)
 
     logger.info(
@@ -480,6 +590,7 @@ class RAGPipeline:
         retriever: Retriever | None = None,
         no_answer_text: str | None = None,
         use_history: bool = True,
+        website_cleanup: bool = False,
     ) -> tuple[str, list[dict]]:
         return await asyncio.to_thread(
             answer_question,
@@ -490,6 +601,7 @@ class RAGPipeline:
             retriever=retriever,
             no_answer_text=no_answer_text,
             use_history=use_history,
+            website_cleanup=website_cleanup,
         )
 
     async def stream(
@@ -502,6 +614,7 @@ class RAGPipeline:
         retriever: Retriever | None = None,
         no_answer_text: str | None = None,
         use_history: bool = True,
+        website_cleanup: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         async for item in stream_answer(
             question,
@@ -511,5 +624,6 @@ class RAGPipeline:
             retriever=retriever,
             no_answer_text=no_answer_text,
             use_history=use_history,
+            website_cleanup=website_cleanup,
         ):
             yield item

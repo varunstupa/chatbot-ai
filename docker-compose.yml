@@ -102,7 +102,71 @@ services:
     # Healthcheck is inherited from the Dockerfile HEALTHCHECK.
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------------------
+  # Website-only stack (public Stupa website chat + voice), separate from the admin chat.
+  # Not started by a plain `docker compose up`; start it with:
+  #   docker compose --profile website up -d --build website-backend
+  # Own Ollama with a CPU limit, so website traffic cannot slow the admin chat (and back).
+  # Keep WEBSITE_OLLAMA_CPUS equal to llm.local_num_thread in config.website.yaml.
+  # ---------------------------------------------------------------------------------------
+  website-ollama:
+    profiles: ["website"]
+    image: ollama/ollama:latest
+    container_name: stupa-website-ollama
+    cpus: ${WEBSITE_OLLAMA_CPUS:-6}
+    environment:
+      - OLLAMA_NUM_PARALLEL=1               # one answer at a time: all its cores go to it
+    volumes:
+      - website-ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  website-ollama-pull:
+    profiles: ["website"]
+    image: ollama/ollama:latest
+    container_name: stupa-website-ollama-pull
+    depends_on:
+      website-ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://website-ollama:11434
+    # Keep in sync with llm.local_model_name in app/config/config.website.yaml.
+    entrypoint: ["/bin/sh", "-c", "ollama pull ${WEBSITE_OLLAMA_MODEL:-qwen3.5:2b-q4_K_M}"]
+    restart: "no"
+
+  website-backend:
+    profiles: ["website"]
+    build: .
+    image: stupa-chatbot-backend:latest     # same image as backend; APP_ENV picks the config
+    container_name: stupa-website-backend
+    depends_on:
+      website-ollama:
+        condition: service_healthy
+      website-ollama-pull:
+        condition: service_completed_successfully
+    env_file:
+      # Website keys only: DEEPGRAM_API_KEY, VOICE_SESSION_SIGNING_KEY, CHAT_STORE_MONGODB_URI
+      # (voice ledger), JIRA_* (tickets). No gateway secret, AWS or LangSmith keys needed.
+      - path: ${WEBSITE_ENV_FILE:-.env.website}
+        required: false
+    environment:
+      - APP_ENV=website                     # loads app/config/config.website.yaml
+      - SEED_ON_START=1                     # first run: build the website corpus
+      - SEED_CRAWL_DOMAIN=stupasports.ai
+    ports:
+      - "${WEBSITE_HOST_PORT:-8002}:8000"
+    volumes:
+      - website-data:/app/data              # website corpus, sessions, logs (not shared with backend)
+    restart: unless-stopped
+
 volumes:
   ollama-models:    # pulled LLMs — survives `docker compose down`
   app-data:         # all RAG/ticket/demo persisted state
   redis-data:       # Redis AOF: question-limit counters survive a restart
+  website-ollama-models:  # website stack: its own copy of the model
+  website-data:           # website stack: website corpus and state

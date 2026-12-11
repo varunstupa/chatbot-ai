@@ -251,6 +251,7 @@ async def run_stupa_query(
         pipeline,
         corpus=rag_corpus,
         prompt_template=s.stupa_chat.prompt_template,
+        website_cleanup=True,
     )
     debug_log("stupa JSON → rag", "chunks=", len(rag.chunks))
     return rag
@@ -264,6 +265,7 @@ async def run_query(
     *,
     corpus: CorpusMode = "merged",
     prompt_template: str | None = None,
+    website_cleanup: bool = False,
 ) -> QueryResponse:
     """Shared non-streaming RAG (``/query`` merged + default prompt; stupa overrides)."""
     s = get_settings()
@@ -295,6 +297,7 @@ async def run_query(
             session_id,
             corpus,
             prompt_template=prompt_template,
+            website_cleanup=website_cleanup,
         )
     except ValueError as e:
         raise HTTPException(
@@ -514,6 +517,7 @@ def build_stupa_stream_response(
                 session_id,
                 rag_corpus,
                 prompt_template=s.stupa_chat.prompt_template,
+                website_cleanup=True,
             ):
                 line = json.dumps(item, ensure_ascii=False)
                 yield f"data: {line}\n\n"

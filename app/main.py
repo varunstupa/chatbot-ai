@@ -78,6 +78,9 @@ async def lifespan(_app: FastAPI):
             "and set JIRA_* variables",
             err,
         )
+    website_only = s.server.profile == "website"
+    if website_only:
+        logger.info("startup | profile website: public website APIs only (no admin app chat)")
     from app.services import chat_store
 
     await chat_store.start()
@@ -93,19 +96,20 @@ async def lifespan(_app: FastAPI):
     from app.knowledge import manage as knowledge_manage
 
     try:
-        if await asyncio.to_thread(knowledge_documents.start) is not None:
+        # The website chat does not use the documents uploaded from the admin panel.
+        if not website_only and await asyncio.to_thread(knowledge_documents.start) is not None:
             # Before the warm-ups, so uploaded documents are searchable and suggested from the start.
             await asyncio.to_thread(knowledge_manage.restore)
     except Exception:
         # Chat keeps answering from the last registry copy; uploads are refused until MongoDB is back.
         logger.exception("startup | knowledge documents unavailable (MongoDB)")
         knowledge_documents.stop()
-    if s.app_chat.rerank:
+    if s.app_chat.rerank and not website_only:
         from app.services import reranker
 
         # Load the cross-encoder now, so the first question does not wait for it.
         await asyncio.to_thread(reranker.warm_up)
-    if s.app_chat.suggest_count > 0:
+    if s.app_chat.suggest_count > 0 and not website_only:
         import threading
 
         from app.knowledge import service as knowledge
@@ -176,10 +180,12 @@ def create_app() -> FastAPI:
     # Same routes under /api for SPAs and proxies (e.g. /api/query/stream).
     application.include_router(router, prefix="/api")
     application.include_router(crawl_router, prefix="/api")
-    application.include_router(app_chat_router)
-    application.include_router(app_chat_router, prefix="/api")
-    application.include_router(knowledge_manage_router)
-    application.include_router(knowledge_manage_router, prefix="/api")
+    if s.server.profile != "website":
+        # Admin app chat and its document management; not mounted in the website-only container.
+        application.include_router(app_chat_router)
+        application.include_router(app_chat_router, prefix="/api")
+        application.include_router(knowledge_manage_router)
+        application.include_router(knowledge_manage_router, prefix="/api")
     # Browser voice assistant (404 unless voice.enabled).
     application.include_router(voice_router)
     application.include_router(voice_router, prefix="/api")

@@ -122,6 +122,7 @@ def _get_llm():
                 reasoning=False,
                 format="json",
                 num_predict=160,
+                num_thread=s.llm.local_num_thread,
             )
         return _llm
 

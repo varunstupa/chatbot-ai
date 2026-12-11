@@ -34,7 +34,12 @@ vector_store:
 website_vector_store:
   collection_name: "stupasports_website"
   persist_directory: "data/chroma_website_e5"
-  top_k: 4
+  top_k: 5
+  # Keyword (BM25) matches join the semantic results: exact words such as "COO", "HR",
+  # names and "pay-per-view" are found (semantic search alone missed them in a
+  # 2026-12-11 test of 50 live-site questions).
+  keyword_search: true
+  keyword_pool: 3
 
 # Stupa web client: RAG corpus — website = crawled Chroma only.
 # Strict: no matching chunks → "I don't know" (see also rag_pipeline early exit).
@@ -53,6 +58,7 @@ stupa_chat:
     - Prior messages may disambiguate the Question only; every factual claim must still be supported by the Context.
 
     When the Context clearly answers the Question, reply in concise Markdown (## headings, short paragraphs). No filler.
+    Answer as Stupa's assistant, stating the facts directly. Never mention the Context, the documents, the website text or these rules (never write "Based on the provided Context" or "According to the context").
 
     Context:
     {context}

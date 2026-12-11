@@ -180,3 +180,82 @@ export async function revealClickPanels(page, log) {
   log?.info?.(`[crawler] click-to-reveal: ${blocks.length} panel(s) captured on ${baseUrl}`);
   return `\n\nDetails shown when clicking items on this page:\n\n${blocks.join("\n\n")}`;
 }
+
+/**
+ * Text toggles: clickable rows WITHOUT an image whose content only shows after a click,
+ * such as FAQ questions (the answer opens below) or timeline years. Generic, like the
+ * photo cards above: outermost cursor:pointer elements with short text, outside
+ * links/buttons/nav/header/footer. Each one is clicked in turn and the lines that newly
+ * appear are recorded as "<row text>\n<new lines>". Accordions that keep only one item
+ * open work too, because each click is read on its own. A row whose click opens another
+ * page is skipped: the crawler goes back and carries on with the remaining rows (it
+ * visits that other page itself).
+ */
+const MAX_TOGGLES = 40;
+const TOGGLE_WAIT_MS = 500;
+
+/** Mark the next unvisited toggle row with data-crawl-toggle; returns its text or "". */
+async function markNextToggle(page, done) {
+  return page.evaluate((doneList) => {
+    const done = new Set(doneList);
+    document.querySelectorAll("[data-crawl-toggle]").forEach((el) => el.removeAttribute("data-crawl-toggle"));
+    for (const el of document.querySelectorAll("main *, section *, body > div *")) {
+      if (el.closest("a, button, nav, header, footer, [data-crawl-card]")) continue;
+      const cs = getComputedStyle(el);
+      if (cs.cursor !== "pointer") continue;
+      const parent = el.parentElement;
+      if (parent && getComputedStyle(parent).cursor === "pointer") continue;
+      if (el.querySelector("img, video, iframe")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0 || cs.visibility === "hidden") continue;
+      const t = (el.innerText || "").replace(/\s+/g, " ").trim();
+      // Short label rows only (questions, years, tabs); long blocks are content already.
+      if (t.length < 4 || t.length > 160 || done.has(t)) continue;
+      el.setAttribute("data-crawl-toggle", "1");
+      return t;
+    }
+    return "";
+  }, [...done]);
+}
+
+export async function revealTextToggles(page, log) {
+  const baseUrl = page.url();
+  const done = new Set();
+  const blocks = [];
+  const recorded = new Set(await visibleLines(page));
+  let tried = 0;
+  let skipped = 0;
+  while (tried < MAX_TOGGLES) {
+    const label = await markNextToggle(page, done);
+    if (!label) break;
+    done.add(label);
+    tried += 1;
+    const el = page.locator('[data-crawl-toggle="1"]').first();
+    const before = new Set(await visibleLines(page));
+    try {
+      await el.scrollIntoViewIfNeeded({ timeout: 2000 });
+      await el.click({ timeout: 3000 });
+    } catch {
+      continue;
+    }
+    await page.waitForTimeout(TOGGLE_WAIT_MS);
+    if (page.url() !== baseUrl) {
+      skipped += 1;
+      await page.goto(baseUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
+      await page.waitForTimeout(2500);
+      continue;
+    }
+    const fresh = (await visibleLines(page)).filter((l) => !before.has(l) && !recorded.has(l));
+    if (!fresh.length) continue;
+    fresh.forEach((l) => recorded.add(l));
+    blocks.push(`${label}\n${fresh.join("\n")}`);
+  }
+  if (!tried) return "";
+  log?.info?.(
+    `[crawler] text toggles: ${blocks.length} of ${tried} row(s) revealed text` +
+      (skipped ? ` (${skipped} opened another page, skipped)` : "") +
+      ` on ${baseUrl}`,
+  );
+  if (!blocks.length) return "";
+  return `\n\nText shown when clicking questions and tabs on this page:\n\n${blocks.join("\n\n")}`;
+}
