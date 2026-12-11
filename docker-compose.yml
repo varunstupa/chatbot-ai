@@ -17,6 +17,11 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: stupa-ollama
+    environment:
+      # Answers written at the same time (admin + website share this Ollama). Above 1, all
+      # waiting questions start at once instead of queueing; each answer is slower while
+      # several run, as they share the CPU. Override with OLLAMA_NUM_PARALLEL in the shell.
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-10}
     volumes:
       - ollama-models:/root/.ollama        # downloaded models persist here
     ports:
