@@ -199,7 +199,7 @@ llm:
 # Local MongoDB: mongod --dbpath <folder> --bind_ip 127.0.0.1 (see README).
 # CHAT_STORE_MONGODB_URI in .env overrides mongodb_uri.
 chat_store:
-  enabled: false  # turn on once the server has MongoDB; set CHAT_STORE_MONGODB_URI
+  enabled: true  # questions, answers and thumbs up/down; MongoDB from CHAT_STORE_MONGODB_URI
   mongodb_uri: "mongodb://127.0.0.1:27017"
   database: "stupa_chatbot"
   retention_days: 180
