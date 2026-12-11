@@ -106,8 +106,11 @@ services:
   # Website-only stack (public Stupa website chat + voice), separate from the admin chat.
   # Not started by a plain `docker compose up`; start it with:
   #   docker compose --profile website up -d --build website-backend
-  # Own Ollama with a CPU limit, so website traffic cannot slow the admin chat (and back).
-  # Keep WEBSITE_OLLAMA_CPUS equal to llm.local_num_thread in config.website.yaml.
+  # By default it uses the admin stack's `ollama` (shared model and queue; see llm in
+  # app/config/config.website.yaml). For its own Ollama with a CPU limit, so website
+  # traffic cannot slow the admin chat: set local_base_url to http://website-ollama:11434
+  # and local_num_thread to WEBSITE_OLLAMA_CPUS in config.website.yaml, change the
+  # website-backend depends_on below to website-ollama / website-ollama-pull, and rebuild.
   # ---------------------------------------------------------------------------------------
   website-ollama:
     profiles: ["website"]
@@ -145,9 +148,10 @@ services:
     image: stupa-chatbot-backend:latest     # same image as backend; APP_ENV picks the config
     container_name: stupa-website-backend
     depends_on:
-      website-ollama:
+      # Shared Ollama of the admin stack (own Ollama: website-ollama / website-ollama-pull).
+      ollama:
         condition: service_healthy
-      website-ollama-pull:
+      ollama-pull:
         condition: service_completed_successfully
     env_file:
       # Website keys only: DEEPGRAM_API_KEY, VOICE_SESSION_SIGNING_KEY, CHAT_STORE_MONGODB_URI

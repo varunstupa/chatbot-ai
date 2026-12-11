@@ -2,8 +2,7 @@
 # Serves only the public Stupa website: /stupa-chat, /query, /upload, /voice, /crawl, /health.
 # The admin app chat (/app-chat, /knowledge/*) is not mounted (server.profile: website).
 # Copy of config.production.yaml with these differences, keep the rest in sync with it:
-#   server.profile website, llm.local_base_url -> website-ollama, llm.local_num_thread,
-#   chat_store / knowledge_manage / langsmith off, admin-only blocks (auth, app_chat,
+#   server.profile website, chat_store / knowledge_manage / langsmith off, admin-only blocks (auth, app_chat,
 #   chat_limits) removed.
 
 app:
@@ -140,17 +139,20 @@ llm:
     - Do not output partial or broken Markdown
     - Do not switch formats mid-response
     - After you finish answering, stop. Do not append "I don't know" or similar if you already answered.
-  # Docker: reach the Ollama container by its compose service name, not localhost.
-  local_base_url: "http://website-ollama:11434"
+  # Shared Ollama: the admin stack's `ollama` service (same compose project, same model,
+  # one copy in RAM; admin and website questions share one queue).
+  # Own Ollama instead: "http://website-ollama:11434", plus local_num_thread equal to
+  # WEBSITE_OLLAMA_CPUS (see docker-compose.yml, website-ollama).
+  # Other server: "http://<admin server private IP>:11434" (port open only to this server).
+  local_base_url: "http://ollama:11434"
   local_model_name: "qwen3.5:2b-q4_K_M"  # 2026-12-11 CPU test: 94.5% (4b 98%), median 8.6 s vs 22.2 s, right language 30/30
   # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
   local_reasoning: false
   local_keep_alive: "30m"
   # Hard cap per answer (~0.1 s per token on CPU); the longest answer in eval_answers was ~300.
   local_num_predict: 350
-  # Must equal the website-ollama container's CPU limit (WEBSITE_OLLAMA_CPUS in docker-compose),
-  # or Ollama starts more threads than it has cores and every answer slows down.
-  local_num_thread: 6
+  # No local_num_thread with the shared Ollama: the admin chat sends none, and a different
+  # value per request makes Ollama reload the model between admin and website questions.
 
 # Admin-chat history: off here. mongodb_uri / CHAT_STORE_MONGODB_URI is still read by the
 # voice usage ledger (voice.store: mongo) when voice is on.
