@@ -1,7 +1,7 @@
 # Stupa RAG chatbot — full stack.
 #
 # Containers:
-#   1. ollama        — the LLM server (serves qwen3.5:4b-q4_K_M on :11434)
+#   1. ollama        — the LLM server (serves qwen3.5:2b-q4_K_M on :11434)
 #   2. ollama-pull   — one-shot helper that pulls the model into ollama, then exits
 #   3. redis         — per-user question-limit counters and usage stream (chat_limits)
 #   4. backend       — FastAPI API + bundled Node/Playwright crawler (:8000)
@@ -49,7 +49,7 @@ services:
         condition: service_healthy
     environment:
       - OLLAMA_HOST=http://ollama:11434
-    entrypoint: ["/bin/sh", "-c", "ollama pull ${OLLAMA_MODEL:-qwen3.5:4b-q4_K_M}"]
+    entrypoint: ["/bin/sh", "-c", "ollama pull ${OLLAMA_MODEL:-qwen3.5:2b-q4_K_M}"]
     restart: "no"
 
   # Question-limit counters. Production uses the gateway's Redis (6.2+) instead; it needs the

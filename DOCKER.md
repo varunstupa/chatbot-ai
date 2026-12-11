@@ -9,7 +9,7 @@ the Node/Playwright website crawler, and a local Ollama LLM.
 
 | # | Container | Image | Role | Lifetime |
 |---|-----------|-------|------|----------|
-| 1 | `stupa-ollama` | `ollama/ollama` | Serves the LLM (`qwen3.5:4b-q4_K_M`) on port 11434 | long-running |
+| 1 | `stupa-ollama` | `ollama/ollama` | Serves the LLM (`qwen3.5:2b-q4_K_M`) on port 11434 | long-running |
 | 2 | `stupa-ollama-pull` | `ollama/ollama` | Pulls the model into Ollama, then **exits 0** | one-shot |
 | 3 | `stupa-redis` | `redis` | Question-limit counters and usage stream (`chat_limits`) | long-running |
 | 4 | `stupa-backend` | built from `Dockerfile` | FastAPI API on port 8000 **+ bundled crawler** | long-running |
@@ -32,7 +32,7 @@ the Node/Playwright website crawler, and a local Ollama LLM.
 - Docker Engine 24+ and Docker Compose v2 (`docker compose`, not `docker-compose`).
 - **Disk:** ~7 GB (backend image ~2.5 GB incl. baked embedding model, Ollama image ~1.5 GB,
   model weights ~3.3 GB).
-- **RAM:** ~8 GB recommended (Ollama qwen3.5:4b ~3.7 GB + backend/embeddings ~1.5 GB).
+- **RAM:** ~8 GB recommended (Ollama qwen3.5:2b ~2 GB + backend/embeddings ~1.5 GB).
 - (Optional) NVIDIA GPU + [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
   for fast inference. **CPU-only works without any of this.**
 
@@ -112,7 +112,7 @@ Interactive API docs: <http://localhost:8000/docs>
    Pulled models persist in the **`ollama-models`** volume (`/root/.ollama`) — pulled once,
    reused across restarts.
 2. The `ollama-pull` one-shot container waits until Ollama is healthy, then runs
-   `ollama pull qwen3.5:4b-q4_K_M` against it and exits.
+   `ollama pull qwen3.5:2b-q4_K_M` against it and exits.
 3. The `backend` connects to it at **`http://ollama:11434`** (the compose service name),
    configured in `app/config/config.production.yaml` → `llm.local_base_url`.
 

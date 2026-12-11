@@ -178,7 +178,7 @@ llm:
     - Do not switch formats mid-response
     - After you finish answering, stop. Do not append "I don't know" or similar if you already answered.
   local_base_url: "http://localhost:11434"
-  local_model_name: "qwen3.5:4b-q4_K_M"
+  local_model_name: "qwen3.5:2b-q4_K_M"  # 2026-12-11 CPU test: 94.5% (4b 98%), median 8.6 s vs 22.2 s, right language 30/30
   # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
   local_reasoning: false
   local_keep_alive: "30m"
