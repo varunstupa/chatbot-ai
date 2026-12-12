@@ -191,7 +191,7 @@ llm:
   local_model_name: "qwen3.5:2b-q4_K_M"  # 2026-12-11 CPU test: 94.5% (4b 98%), median 8.6 s vs 22.2 s, right language 30/30
   # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
   local_reasoning: false
-  local_keep_alive: "30m"
+  local_keep_alive: "-1m"  # negative = never unload (a reload made the first question ~30 s slower)
   # Hard cap per answer (~0.1 s per token on CPU); the longest answer in eval_answers was ~300.
   local_num_predict: 350
 
