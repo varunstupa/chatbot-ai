@@ -98,7 +98,9 @@ services:
     environment:
       - APP_ENV=production                    # loads app/config/config.production.yaml (ollama URL)
       - SEED_ON_START=1                        # first run: build the vector DBs automatically
-      - SEED_CRAWL_DOMAIN=stupasports.ai       # crawl this site into the website corpus (set "" to skip)
+      # No website crawl here: this stack serves the admin chat only. The public website
+      # chat runs from the website-only-container branch, which crawls stupasports.ai itself.
+      - SEED_CRAWL_DOMAIN=${SEED_CRAWL_DOMAIN:-}
       - REDIS_URL=redis://redis:6379/0         # the redis service above (overrides .env)
     ports:
       # Host port is configurable: set CHATBOT_HOST_PORT=8001 when the API gateway
