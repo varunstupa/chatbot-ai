@@ -8,7 +8,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.api.ingest_guard import require_ingest_access
 
 from app.core import constants
 from app.models.schemas import (
@@ -61,7 +63,11 @@ def _spawn_crawler_process(domain: str, max_pages: int | None) -> int:
     return proc.pid
 
 
-@router.post("/ingest-website", response_model=IngestWebsiteResponse)
+@router.post(
+    "/ingest-website",
+    response_model=IngestWebsiteResponse,
+    dependencies=[Depends(require_ingest_access)],
+)
 async def ingest_website(body: IngestWebsiteRequest) -> IngestWebsiteResponse:
     """Index one crawled page (chunk, embed, Chroma) with ``source`` = URL."""
     url = body.url.strip()
@@ -91,7 +97,11 @@ async def ingest_website(body: IngestWebsiteRequest) -> IngestWebsiteResponse:
     )
 
 
-@router.post("/crawl", response_model=CrawlResponse)
+@router.post(
+    "/crawl",
+    response_model=CrawlResponse,
+    dependencies=[Depends(require_ingest_access)],
+)
 async def start_crawl(body: CrawlRequest) -> CrawlResponse:
     """Fire-and-forget Node Crawlee worker for ``body.domain``."""
     try:

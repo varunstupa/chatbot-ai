@@ -123,6 +123,14 @@ async def lifespan(_app: FastAPI):
         app_warm_thread.start()
     else:
         app_warm_thread = None
+    if website_only:
+        import threading
+
+        from app.services import website_docs
+
+        # Team directory + key facts (docs/website/*.md): loaded on every start, so a
+        # deploy is enough. In the background, so the API is up meanwhile.
+        threading.Thread(target=website_docs.ingest_all, daemon=True).start()
     if s.voice.enabled:
         _start_voice_warm_up(s, app_warm_thread)
     yield

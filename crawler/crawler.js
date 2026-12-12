@@ -369,7 +369,11 @@ async function postPage(url, content, lg) {
   try {
     const res = await fetch(INGEST_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        // Needed only when INGEST_URL is not on this machine (see app/api/ingest_guard.py).
+        ...(process.env.INGEST_API_KEY ? { "X-Ingest-Key": process.env.INGEST_API_KEY } : {}),
+      },
       body: JSON.stringify({ url, content }),
     });
     if (res.ok) return true;
