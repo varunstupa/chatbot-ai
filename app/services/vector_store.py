@@ -124,7 +124,14 @@ def _website_search(q: str) -> list[Document]:
     """Semantic results, then the best keyword matches they missed; repeated passages dropped."""
     cfg = get_settings().website_vector_store
     store = get_website_vector_store()
-    docs = store.similarity_search(q, k=cfg.top_k)
+    if cfg.max_distance > 0:
+        docs = [
+            d
+            for d, dist in store.similarity_search_with_score(q, k=cfg.top_k)
+            if dist <= cfg.max_distance
+        ]
+    else:
+        docs = store.similarity_search(q, k=cfg.top_k)
     out: list[Document] = []
     seen: set[str] = set()
 

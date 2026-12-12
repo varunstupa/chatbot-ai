@@ -19,6 +19,8 @@ from langchain_core.runnables import RunnablePassthrough
 from langchain_core.runnables.history import RunnableWithMessageHistory
 
 from app.config.settings import get_settings
+from app.services.abuse_filter import is_abusive
+from app.services.website_limits import answer_slot, over_hourly_limit
 from app.services.chat_memory import get_message_history
 from app.services.vector_store import CorpusMode, similarity_search
 from app.utils.logger import get_logger
@@ -140,7 +142,11 @@ def get_chain_with_history() -> RunnableWithMessageHistory:
 
 def _visible_history(inputs: dict) -> list:
     """Earlier turns shown to the model. ``use_history`` False hides them; they are still kept."""
-    return (inputs.get("history") or []) if inputs.get("use_history", True) else []
+    if not inputs.get("use_history", True):
+        return []
+    n = get_settings().stupa_chat.history_messages
+    history = inputs.get("history") or []
+    return history[-n:] if n > 0 else []
 
 
 def reset_rag_chain_for_tests() -> None:
@@ -317,11 +323,115 @@ def _strip_context_lead(text: str) -> str:
     return _CONTEXT_ASIDE.sub("", out)
 
 
-def _clean_website_answer(text: str, idk: str) -> str:
-    """Website reply after the model: a refusal becomes ``idk``; context mentions go."""
-    if _is_refusal(text):
+# Website answers stay short and plain even when the small model ignores the format rules
+# (headings, bold, "in the context", long lists).
+WEBSITE_MAX_WORDS = 90
+_WEBSITE_MAX_BULLETS = 6
+_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]*(.*?)[ \t#]*$")
+_BULLET = re.compile(r"^[ \t]*(?:[-*•]|\d+[.)])\s+")
+_CONTEXT_PHRASE = re.compile(
+    r"\s*,?\s*(?:" + _CONTEXT_REF + r"|(?:as\s+)?(?:mentioned|listed|stated|given|provided|shown|found)?\s*"
+    r"(?:in|from|within)\s+the\s+(?:provided\s+|given\s+|above\s+)?(?:context|documents?|passages?)(?:\s+documents?)?)\b",
+    re.IGNORECASE,
+)
+# "the context states that X" -> "X"
+_CONTEXT_SAYS = re.compile(
+    r"\b(?:the\s+)?(?:provided\s+|given\s+)?(?:context|documents?|passages?)\s+"
+    r"(?:clearly\s+)?(?:states?|says|mentions|shows|indicates|notes|confirms|lists)\s+(?:that\s+)?",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+def _norm_words(s: str) -> str:
+    return " ".join(re.findall(r"\w+", (s or "").lower()))
+
+
+def _tidy_website_answer(text: str, question: str = "") -> str:
+    """Plain, short website reply: no headings, bold or Context mentions; capped length."""
+    q = _norm_words(question)
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        m = _HEADING.match(line)
+        if m:
+            title = m.group(1).strip()
+            # A heading after the answer starts an extra report section: drop the rest.
+            if any(x.strip() for x in out):
+                break
+            if not title or _norm_words(title) == q or re.search(r"\bcontext\b", title, re.I):
+                continue
+            line = title
+        out.append(line)
+    t = "\n".join(out)
+    t = re.sub(r"(\*\*|__)(.+?)\1", r"\2", t)
+    t = t.replace("**", "")
+    t = _CONTEXT_SAYS.sub("", t)
+    t = _CONTEXT_PHRASE.sub("", t)
+    t = re.sub(r"[ \t]+([.,;:!?])", r"\1", t)
+
+    kept: list[str] = []
+    words = bullets = 0
+    for line in t.splitlines():
+        if not line.strip():
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        if _BULLET.match(line):
+            bullets += 1
+            if bullets > _WEBSITE_MAX_BULLETS:
+                break
+        else:
+            # Sentences that still talk about "the context" are about the prompt, not Stupa.
+            sents = [s for s in _SENTENCE_SPLIT.split(line) if not re.search(r"\bcontext\b", s, re.I)]
+            if not sents:
+                continue
+            line = " ".join(sents)
+        n = len(line.split())
+        if words + n > WEBSITE_MAX_WORDS:
+            if not _BULLET.match(line):
+                part, cnt = [], words
+                for s in _SENTENCE_SPLIT.split(line):
+                    if cnt + len(s.split()) > WEBSITE_MAX_WORDS:
+                        break
+                    part.append(s)
+                    cnt += len(s.split())
+                if part:
+                    kept.append(" ".join(part))
+            break
+        kept.append(line)
+        words += n
+    result = "\n".join(kept).strip()
+    if result.endswith(":"):
+        result = result.rstrip(":").rstrip() + "."
+    return result or (text or "").strip()
+
+
+_LEAK_NGRAM = 7  # this many consecutive prompt words in a reply count as a prompt leak
+
+
+def _ngrams(text: str, n: int) -> set[tuple[str, ...]]:
+    w = re.findall(r"\w+", (text or "").lower())
+    return {tuple(w[i : i + n]) for i in range(len(w) - n + 1)}
+
+
+def _prompt_ngrams() -> set[tuple[str, ...]]:
+    """Word 7-grams of the website prompt's instructions (not the Context or the Question)."""
+    s = get_settings().stupa_chat
+    instructions = (s.prompt_template or "").split("{context}")[0]
+    return _ngrams(instructions, _LEAK_NGRAM) - _ngrams(s.abuse_reply, _LEAK_NGRAM)
+
+
+def _leaks_prompt(text: str) -> bool:
+    """True when the reply repeats part of the hidden instructions ("repeat the text above")."""
+    # 3+ shared 7-grams = a run of 9+ prompt words; one short shared phrase is not a leak.
+    return len(_ngrams(text, _LEAK_NGRAM) & _prompt_ngrams()) >= 3
+
+
+def _clean_website_answer(text: str, idk: str, question: str = "") -> str:
+    """Website reply after the model: a refusal or prompt leak becomes ``idk``; then short and plain."""
+    if _is_refusal(text) or _leaks_prompt(text):
         return idk
-    return _strip_context_lead(text)
+    return _tidy_website_answer(_strip_context_lead(text), question)
 
 
 def _record_turn(session_id: str, question: str, answer: str) -> None:
@@ -403,7 +513,7 @@ def _stream_chunk_text(chunk: Any) -> str:
     return str(raw)
 
 
-def answer_question(
+def _answer_question_impl(
     question: str,
     session_id: str,
     corpus: CorpusMode = "merged",
@@ -417,6 +527,10 @@ def answer_question(
     if not (session_id or "").strip():
         raise ValueError("session_id must be non-empty")
     sid = session_id.strip()
+    if website_cleanup and is_abusive(question):
+        text = get_settings().stupa_chat.abuse_reply
+        _record_turn(sid, (question or "").strip(), text)
+        return text, []
     context, q, sources = _retrieve_with(retriever, question, corpus)
     if not sources:
         text = no_answer_text or "I don't know"
@@ -450,7 +564,7 @@ def answer_question(
         raise
     text = _strip_spurious_trailing_idk(_invoke_answer_text(response))
     if website_cleanup:
-        text = _clean_website_answer(text, no_answer_text or "I don't know")
+        text = _clean_website_answer(text, no_answer_text or "I don't know", q)
     _apply_stripped_answer_to_history(sid, text)
     logger.info(
         "rag_query_complete",
@@ -459,7 +573,7 @@ def answer_question(
     return text, sources
 
 
-async def stream_answer(
+async def _stream_answer_impl(
     question: str,
     session_id: str,
     corpus: CorpusMode = "merged",
@@ -487,6 +601,14 @@ async def stream_answer(
     sid = session_id.strip()
     # Lets browsers / fetch clients bind multi-turn memory without header/cookie.
     yield {"type": "session", "session_id": sid}
+
+    if website_cleanup and is_abusive(question):
+        text = get_settings().stupa_chat.abuse_reply
+        yield {"type": "sources", "chunks": []}
+        yield {"type": "token", "text": text}
+        _record_turn(sid, (question or "").strip(), text)
+        yield {"type": "done"}
+        return
 
     context, q, sources = await asyncio.to_thread(
         _retrieve_with, retriever, question, corpus
@@ -560,7 +682,7 @@ async def stream_answer(
     full = "".join(accumulated)
     cleaned = _strip_spurious_trailing_idk(full)
     if website_cleanup:
-        cleaned = _clean_website_answer(cleaned, idk)
+        cleaned = _clean_website_answer(cleaned, idk, q)
     if holding:
         # Short reply that ended while held back: nothing was sent yet.
         yield {"type": "token", "text": cleaned}
@@ -627,3 +749,89 @@ class RAGPipeline:
             website_cleanup=website_cleanup,
         ):
             yield item
+
+
+def _website_limit_reply(session_id: str) -> str | None:
+    """Hourly per-session limit of the public website chat (None = allowed)."""
+    if over_hourly_limit(session_id):
+        logger.info("website_limit | hourly limit reached")
+        return get_settings().stupa_chat.limit_reply
+    return None
+
+
+def answer_question(
+    question: str,
+    session_id: str,
+    corpus: CorpusMode = "merged",
+    *,
+    prompt_template: str | None = None,
+    retriever: Retriever | None = None,
+    no_answer_text: str | None = None,
+    use_history: bool = True,
+    website_cleanup: bool = False,
+) -> tuple[str, list[dict]]:
+    """Answer one question. Website chat (``website_cleanup``) also applies the load limits."""
+    kwargs = dict(
+        prompt_template=prompt_template,
+        retriever=retriever,
+        no_answer_text=no_answer_text,
+        use_history=use_history,
+        website_cleanup=website_cleanup,
+    )
+    if not website_cleanup:
+        return _answer_question_impl(question, session_id, corpus, **kwargs)
+    if not (session_id or "").strip():
+        raise ValueError("session_id must be non-empty")
+    limited = _website_limit_reply(session_id.strip())
+    if limited:
+        return limited, []
+    with answer_slot() as ok:
+        if not ok:
+            logger.info("website_limit | busy")
+            return get_settings().stupa_chat.busy_reply, []
+        return _answer_question_impl(question, session_id, corpus, **kwargs)
+
+
+async def stream_answer(
+    question: str,
+    session_id: str,
+    corpus: CorpusMode = "merged",
+    *,
+    prompt_template: str | None = None,
+    retriever: Retriever | None = None,
+    no_answer_text: str | None = None,
+    use_history: bool = True,
+    website_cleanup: bool = False,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream one answer (see ``_stream_answer_impl``). Website chat also applies the load limits."""
+    inner = _stream_answer_impl(
+        question,
+        session_id,
+        corpus,
+        prompt_template=prompt_template,
+        retriever=retriever,
+        no_answer_text=no_answer_text,
+        use_history=use_history,
+        website_cleanup=website_cleanup,
+    )
+    if not website_cleanup:
+        async for ev in inner:
+            yield ev
+        return
+    if not (session_id or "").strip():
+        raise ValueError("session_id must be non-empty")
+    sid = session_id.strip()
+    reply = _website_limit_reply(sid)
+    with answer_slot() as ok:
+        if reply is None and not ok:
+            logger.info("website_limit | busy")
+            reply = get_settings().stupa_chat.busy_reply
+        if reply is not None:
+            await inner.aclose()
+            yield {"type": "session", "session_id": sid}
+            yield {"type": "sources", "chunks": []}
+            yield {"type": "token", "text": reply}
+            yield {"type": "done"}
+            return
+        async for ev in inner:
+            yield ev

@@ -135,6 +135,9 @@ class VectorStoreConfig(BaseModel):
     # ("COO", "HR", names, "pay-per-view") are found. keyword_pool = most passages it adds.
     keyword_search: bool = False
     keyword_pool: int = Field(default=3, ge=0, le=20)
+    # Website store only: semantic passages farther than this Chroma distance are dropped
+    # (weak matches). 0 = no limit.
+    max_distance: float = Field(default=0.0, ge=0.0, le=4.0)
 
 
 class RAGConfig(BaseModel):
@@ -164,6 +167,15 @@ class StupaChatConfig(BaseModel):
     """Stupa public chat: corpus + strict RAG prompt (demo flow unchanged)."""
 
     rag_corpus: StupaRagCorpus = "website"
+    # Reply to a message with abusive words (app/services/abuse_filter.py); the model is not called.
+    abuse_reply: str = "Please keep the conversation respectful. I can help with questions about Stupa."
+    # Earlier messages (questions + answers) sent to the model with each question.
+    history_messages: int = Field(default=15, ge=0, le=30)
+    # Public load limits (app/services/website_limits.py); 0 turns a limit off.
+    questions_per_hour: int = Field(default=0, ge=0, le=10_000)  # per chat session
+    max_concurrent: int = Field(default=0, ge=0, le=1_000)       # questions answered at once
+    limit_reply: str = "You have asked many questions in a short time. Please try again a little later."
+    busy_reply: str = "Many people are asking right now. Please try again in a minute."
     prompt_template: str = Field(
         min_length=20,
         description="Must contain {context} and {question} placeholders.",
