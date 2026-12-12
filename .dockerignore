@@ -35,6 +35,9 @@ node_modules/
 # Admin-app chat guides ARE needed in the image (loaded by docker/entrypoint.sh).
 !guides/**/*.md
 docs/
+# Website knowledge files ARE needed (indexed on start by app/services/website_docs.py).
+!docs/website/
+!docs/website/*.md
 tests/
 .pytest_cache/
 .claude/
