@@ -341,6 +341,12 @@ _CONTEXT_SAYS = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+# Small models pad a correct answer with an extra, often wrong, sentence
+# ("Additionally, he has four advisors…"): only the first sentence may start like this.
+_ADD_ON = re.compile(
+    r"^\s*(?:additionally|in addition|furthermore|moreover|also)\b|^\s*(?:he|she|they|it)\s+also\b",
+    re.I,
+)
 
 
 def _norm_words(s: str) -> str:
@@ -383,6 +389,9 @@ def _tidy_website_answer(text: str, question: str = "") -> str:
         else:
             # Sentences that still talk about "the context" are about the prompt, not Stupa.
             sents = [s for s in _SENTENCE_SPLIT.split(line) if not re.search(r"\bcontext\b", s, re.I)]
+            if kept or len(sents) > 1:
+                first = 0 if kept else 1
+                sents = sents[:first] + [x for x in sents[first:] if not _ADD_ON.match(x)]
             if not sents:
                 continue
             line = " ".join(sents)

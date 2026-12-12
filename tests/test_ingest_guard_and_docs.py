@@ -83,3 +83,18 @@ def test_ingest_all_survives_errors(monkeypatch, tmp_path):
 def test_bundled_docs_exist():
     names = {p.name for p in website_docs.DOCS_DIR.glob("*.md")}
     assert {"stupa-team.md", "stupa-facts.md"} <= names
+
+
+def test_tidy_drops_add_on_sentences_after_the_first():
+    from app.services.rag_pipeline import _tidy_website_answer
+
+    a = (
+        "The people under Kamal are Ayush and Ritesh. "
+        "Additionally, the team has four advisors: Jonas and Ashwin."
+    )
+    assert _tidy_website_answer(a, "Who works under Kamal?") == "The people under Kamal are Ayush and Ritesh."
+    b = "Melvin works under Amit Kumar. He also writes reports. Moreover, he fixes hardware."
+    assert _tidy_website_answer(b, "") == "Melvin works under Amit Kumar."
+    # The first sentence is always kept, and plain follow-up sentences stay.
+    c = "Also, Stupa was founded in 2020. It is based in Gurugram."
+    assert _tidy_website_answer(c, "") == c

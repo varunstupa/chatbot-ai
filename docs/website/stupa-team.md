@@ -31,7 +31,7 @@ Source: "Meet The People Of Stupa" on https://stupasports.ai/about. Every line b
 
 ## Tech Director's team (people who work under Kamal Kishore Tiwari)
 
-Exactly four people work directly under the Tech Director, Kamal Kishore Tiwari: Ayush Dangwal, Sadak Singh Shergill, Ritesh Kumar and Ankit Gautam. Advisors do not work under him.
+Exactly four people work directly under the Tech Director, Kamal Kishore Tiwari: Ayush Dangwal, Sadak Singh Shergill, Ritesh Kumar and Ankit Gautam.
 
 - Ayush Dangwal – Designation: Team Lead (BE), Backend team lead. Works under: Kamal Kishore Tiwari (Tech Director). Ayush Dangwal is NOT the Tech Director.
 - Sadak Singh Shergill – Designation: Team Lead (FE), Frontend team lead. Works under: Kamal Kishore Tiwari (Tech Director). Sadak Singh Shergill is NOT the Tech Director.
