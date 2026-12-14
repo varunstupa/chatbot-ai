@@ -49,14 +49,14 @@ vector_store:
   persist_directory: "data/chroma_e5"
   top_k: 4
 
-website_vector_store:
-  collection_name: "stupasports_website"
-  persist_directory: "data/chroma_website_e5"
-  top_k: 3   # 4 passages in all (3 semantic + 1 keyword), like the admin chat's top_k 4
-  # Keyword (BM25) matches join the semantic results: exact words such as "COO", "HR",
-  # names and "pay-per-view" are found (semantic search alone missed them in a
-  # 2026-12-11 test of 50 live-site questions).
-  keyword_search: true
+website_vector_store:
+  collection_name: "stupasports_website"
+  persist_directory: "data/chroma_website_e5"
+  top_k: 3   # 4 passages in all (3 semantic + 1 keyword), like the admin chat's top_k 4
+  # Keyword (BM25) matches join the semantic results: exact words such as "COO", "HR",
+  # names and "pay-per-view" are found (semantic search alone missed them in a
+  # 2026-12-11 test of 50 live-site questions).
+  keyword_search: true
   keyword_pool: 1
   # Weak matches dropped. Calibrated 2026-12-12 on this index (L2 distance): passages
   # holding the answer 0.25-0.445 (p99 0.435); nearest passage of off-topic questions
@@ -178,9 +178,9 @@ llm:
   # Thinking off: on CPU a thinking answer takes minutes. See LLMConfig.local_reasoning.
   local_reasoning: false
   local_keep_alive: "-1m"  # negative = never unload (first question was 54 s with a reload)
-  # Hard cap per answer (~0.1 s per token on CPU). Website answers are short (at most
-  # ~100 words), so 200 stops a runaway answer sooner than the admin chat's 350.
-  local_num_predict: 200
+  # Hard cap per answer (~0.1 s per token on CPU). Same as the admin chat: answers are
+  # streamed as written (not cut afterwards), so 200 could stop a long answer mid-sentence.
+  local_num_predict: 350
   # No local_num_thread with the shared Ollama: the admin chat sends none, and a different
   # value per request makes Ollama reload the model between admin and website questions.
 

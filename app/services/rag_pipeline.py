@@ -592,6 +592,7 @@ async def _stream_answer_impl(
     no_answer_text: str | None = None,
     use_history: bool = True,
     website_cleanup: bool = False,
+    raw_stream: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield SSE payloads; history commits when ``astream`` completes.
 
@@ -604,6 +605,10 @@ async def _stream_answer_impl(
     ``website_cleanup``: the first characters are held back until the reply is clearly
     not a refusal; a refusal stops the model and only the no-answer text is sent.
     "Based on the provided Context," openings are removed (later ones via ``done.answer``).
+
+    ``raw_stream`` (website text chat): tokens are sent as the model writes them, like the
+    admin chat: no hold-back and no cleanup afterwards. The abuse filter, the no-sources
+    reply and the load limits still apply.
     """
     if not (session_id or "").strip():
         raise ValueError("session_id must be non-empty")
@@ -645,7 +650,7 @@ async def _stream_answer_impl(
     cfg = {"configurable": {"session_id": sid}}
     idk = no_answer_text or "I don't know"
     accumulated: list[str] = []
-    holding = website_cleanup  # tokens are sent only once this is False
+    holding = website_cleanup and not raw_stream  # tokens are sent only once this is False
     refused = False
     stream = chain.astream(payload, config=cfg)
     try:
@@ -690,7 +695,7 @@ async def _stream_answer_impl(
 
     full = "".join(accumulated)
     cleaned = _strip_spurious_trailing_idk(full)
-    if website_cleanup:
+    if website_cleanup and not raw_stream:
         cleaned = _clean_website_answer(cleaned, idk, q)
     if holding:
         # Short reply that ended while held back: nothing was sent yet.
@@ -746,6 +751,7 @@ class RAGPipeline:
         no_answer_text: str | None = None,
         use_history: bool = True,
         website_cleanup: bool = False,
+        raw_stream: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         async for item in stream_answer(
             question,
@@ -756,6 +762,7 @@ class RAGPipeline:
             no_answer_text=no_answer_text,
             use_history=use_history,
             website_cleanup=website_cleanup,
+            raw_stream=raw_stream,
         ):
             yield item
 
@@ -811,6 +818,7 @@ async def stream_answer(
     no_answer_text: str | None = None,
     use_history: bool = True,
     website_cleanup: bool = False,
+    raw_stream: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream one answer (see ``_stream_answer_impl``). Website chat also applies the load limits."""
     inner = _stream_answer_impl(
@@ -822,6 +830,7 @@ async def stream_answer(
         no_answer_text=no_answer_text,
         use_history=use_history,
         website_cleanup=website_cleanup,
+        raw_stream=raw_stream,
     )
     if not website_cleanup:
         async for ev in inner:

@@ -511,7 +511,6 @@ def build_stupa_stream_response(
             return
         debug_log("stupa SSE → rag", s.stupa_chat.rag_corpus)
         rag_corpus = s.stupa_chat.rag_corpus
-        held: list[str] = []
         try:
             async for item in pipeline.stream(
                 q,
@@ -519,18 +518,8 @@ def build_stupa_stream_response(
                 rag_corpus,
                 prompt_template=s.stupa_chat.prompt_template,
                 website_cleanup=True,
+                raw_stream=True,  # shown as the model writes it, like the admin chat
             ):
-                # The reply is cleaned after the model finishes (sentences can be dropped), so
-                # it is sent once, final: the text on screen never changes. Voice still streams.
-                if item.get("type") == "token":
-                    held.append(str(item.get("text") or ""))
-                    continue
-                if item.get("type") == "done":
-                    final = item.pop("answer", None) or "".join(held)
-                    held.clear()
-                    if final:
-                        token = json.dumps({"type": "token", "text": final}, ensure_ascii=False)
-                        yield f"data: {token}\n\n"
                 line = json.dumps(item, ensure_ascii=False)
                 yield f"data: {line}\n\n"
         except ValueError as e:

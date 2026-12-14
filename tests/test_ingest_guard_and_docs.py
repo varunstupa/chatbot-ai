@@ -112,8 +112,11 @@ def _stupa_stream_events(monkeypatch, events):
     monkeypatch.setattr(routes.ticket_workflow, "try_process", lambda *a, **k: None)
     monkeypatch.setattr(routes.demo_booking, "try_process", lambda *a, **k: None)
 
+    seen: dict = {}
+
     class FakePipeline:
         async def stream(self, *a, **k):
+            seen.update(k)
             for ev in events:
                 yield dict(ev)
 
@@ -129,26 +132,16 @@ def _stupa_stream_events(monkeypatch, events):
                     out.append(json.loads(line[6:]))
         return out
 
-    return asyncio.run(collect())
+    return asyncio.run(collect()), seen
 
 
-def test_stupa_chat_stream_sends_the_final_answer_once(monkeypatch):
-    out = _stupa_stream_events(monkeypatch, [
+def test_stupa_chat_streams_tokens_as_written(monkeypatch):
+    out, kwargs = _stupa_stream_events(monkeypatch, [
         {"type": "session", "session_id": "s1"},
         {"type": "sources", "chunks": []},
-        {"type": "token", "text": "Stupa offers Event AI. "},
-        {"type": "token", "text": "Additionally, something wrong."},
-        {"type": "done", "answer": "Stupa offers Event AI."},
-    ])
-    assert [e["type"] for e in out] == ["session", "sources", "token", "done"]
-    assert out[2]["text"] == "Stupa offers Event AI."
-    assert "answer" not in out[3]
-
-
-def test_stupa_chat_stream_joins_tokens_when_unchanged(monkeypatch):
-    out = _stupa_stream_events(monkeypatch, [
         {"type": "token", "text": "Kamal "},
         {"type": "token", "text": "Kishore Tiwari."},
         {"type": "done"},
     ])
-    assert out == [{"type": "token", "text": "Kamal Kishore Tiwari."}, {"type": "done"}]
+    assert [e.get("text") for e in out if e["type"] == "token"] == ["Kamal ", "Kishore Tiwari."]
+    assert kwargs["raw_stream"] is True and kwargs["website_cleanup"] is True
