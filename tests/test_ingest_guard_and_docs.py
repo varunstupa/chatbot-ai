@@ -98,3 +98,57 @@ def test_tidy_drops_add_on_sentences_after_the_first():
     # The first sentence is always kept, and plain follow-up sentences stay.
     c = "Also, Stupa was founded in 2020. It is based in Gurugram."
     assert _tidy_website_answer(c, "") == c
+
+
+def _stupa_stream_events(monkeypatch, events):
+    import asyncio
+    import json
+
+    from starlette.requests import Request
+
+    from app.api import routes
+    from app.models.schemas import QueryRequest
+
+    monkeypatch.setattr(routes.ticket_workflow, "try_process", lambda *a, **k: None)
+    monkeypatch.setattr(routes.demo_booking, "try_process", lambda *a, **k: None)
+
+    class FakePipeline:
+        async def stream(self, *a, **k):
+            for ev in events:
+                yield dict(ev)
+
+    req = Request({"type": "http", "headers": [(b"x-session-id", b"s1")], "query_string": b""})
+    resp = routes.build_stupa_stream_response(QueryRequest(question="what are the products?"), req, FakePipeline())
+
+    async def collect():
+        out = []
+        async for chunk in resp.body_iterator:
+            text = chunk if isinstance(chunk, str) else chunk.decode()
+            for line in text.splitlines():
+                if line.startswith("data: "):
+                    out.append(json.loads(line[6:]))
+        return out
+
+    return asyncio.run(collect())
+
+
+def test_stupa_chat_stream_sends_the_final_answer_once(monkeypatch):
+    out = _stupa_stream_events(monkeypatch, [
+        {"type": "session", "session_id": "s1"},
+        {"type": "sources", "chunks": []},
+        {"type": "token", "text": "Stupa offers Event AI. "},
+        {"type": "token", "text": "Additionally, something wrong."},
+        {"type": "done", "answer": "Stupa offers Event AI."},
+    ])
+    assert [e["type"] for e in out] == ["session", "sources", "token", "done"]
+    assert out[2]["text"] == "Stupa offers Event AI."
+    assert "answer" not in out[3]
+
+
+def test_stupa_chat_stream_joins_tokens_when_unchanged(monkeypatch):
+    out = _stupa_stream_events(monkeypatch, [
+        {"type": "token", "text": "Kamal "},
+        {"type": "token", "text": "Kishore Tiwari."},
+        {"type": "done"},
+    ])
+    assert out == [{"type": "token", "text": "Kamal Kishore Tiwari."}, {"type": "done"}]

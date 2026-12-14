@@ -33,6 +33,14 @@ Source: stupasports.ai home, about, demo and product pages and the site footer. 
 - The decision review system detects line calls and fault serves in badminton, tennis, pickleball, volleyball and padel.
 - The website does not mention cricket, IPL, football or other sports. For those, the answer is "I don't know".
 
+## Products and services (quick answers)
+
+- What are the products of Stupa? Stupa has two main products: Stupa Event AI (for running competitions and events) and Stupa Cast AI (for broadcasters and live coverage). It also offers Federation Management and Value Added Services.
+- What services does Stupa provide? Stupa provides AI-powered competition and event management (scoring, streaming, OTT, dashboards), broadcast enhancement and officiating (live AI stats, graphics, Instant Decision Review under 30 seconds, highlights), federation management (clubs, memberships, payments, officials) and fan, athlete and revenue engagement.
+- What does Stupa do? Stupa Sports Analytics builds AI products for sports events, federations and broadcasters: Stupa Event AI, Stupa Cast AI and Federation Management.
+- Which product is for broadcasters? Stupa Cast AI.
+- Which product is for running tournaments and events? Stupa Event AI.
+
 ## Products
 
 - Product groups: Competition & Event Operations, Federation Management, Fan, Athlete & Revenue Engagement, and Broadcast Enhancement & Officiating.
