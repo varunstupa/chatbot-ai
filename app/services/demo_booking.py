@@ -44,6 +44,8 @@ _CANCEL = re.compile(r"^\s*(cancel|stop|quit|exit)\s*$", re.IGNORECASE)
 _YES = re.compile(r"^\s*(yes|y|confirm|ok|submit|sure)\s*\.?\s*$", re.IGNORECASE)
 _NO = re.compile(r"^\s*(no|n|abort)\s*\.?\s*$", re.IGNORECASE)
 _SKIP = re.compile(r"^\s*(skip|none|n/?a|-)\s*\.?\s*$", re.IGNORECASE)
+# At the confirm step, a reply that starts like an answer to "yes or no?" stays in the flow.
+_CONFIRM_WORD = re.compile(r"^\s*(yes|yeah|yep|y|no|nope|n|ok|okay|sure|confirm|submit|cancel|abort)\b", re.IGNORECASE)
 _NAME_LIKE = re.compile(r"^[A-Za-z][A-Za-z\s'.-]{1,120}$")
 
 
@@ -500,6 +502,12 @@ def try_process(
                 "Booking cancelled. Let me know if you need anything else.",
                 _idle_payload(),
             )
+        if len(raw.split()) >= 3 and not _CONFIRM_WORD.match(raw):
+            # A new question ("describe stupa broadcast") instead of yes/no: leave the
+            # demo request and answer it, so the visitor is not stuck in the confirm step.
+            _delete_session(sid)
+            debug_log("demo confirm → left for a new question")
+            return None
         return DemoTurnResult(
             _preview_markdown(s)
             + "\n\nPlease reply **yes** to confirm or **no** to cancel.",

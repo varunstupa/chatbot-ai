@@ -20,6 +20,7 @@ from langchain_core.runnables.history import RunnableWithMessageHistory
 
 from app.config.settings import get_settings
 from app.services.abuse_filter import is_abusive
+from app.services.identity_question import is_identity_question
 from app.services.website_limits import answer_slot, over_hourly_limit
 from app.services.chat_memory import get_message_history
 from app.services.vector_store import CorpusMode, similarity_search
@@ -443,6 +444,16 @@ def _clean_website_answer(text: str, idk: str, question: str = "") -> str:
     return _tidy_website_answer(_strip_context_lead(text), question)
 
 
+def _fixed_website_reply(question: str) -> str | None:
+    """Website messages answered with a fixed line, without the model: abuse, "who are you"."""
+    s = get_settings().stupa_chat
+    if is_abusive(question):
+        return s.abuse_reply
+    if is_identity_question(question):
+        return s.identity_reply
+    return None
+
+
 def _record_turn(session_id: str, question: str, answer: str) -> None:
     """Store a turn whose model stream was stopped early (the chain did not save it)."""
     hist = get_message_history(session_id)
@@ -536,8 +547,8 @@ def _answer_question_impl(
     if not (session_id or "").strip():
         raise ValueError("session_id must be non-empty")
     sid = session_id.strip()
-    if website_cleanup and is_abusive(question):
-        text = get_settings().stupa_chat.abuse_reply
+    text = _fixed_website_reply(question) if website_cleanup else None
+    if text is not None:
         _record_turn(sid, (question or "").strip(), text)
         return text, []
     context, q, sources = _retrieve_with(retriever, question, corpus)
@@ -616,8 +627,8 @@ async def _stream_answer_impl(
     # Lets browsers / fetch clients bind multi-turn memory without header/cookie.
     yield {"type": "session", "session_id": sid}
 
-    if website_cleanup and is_abusive(question):
-        text = get_settings().stupa_chat.abuse_reply
+    text = _fixed_website_reply(question) if website_cleanup else None
+    if text is not None:
         yield {"type": "sources", "chunks": []}
         yield {"type": "token", "text": text}
         _record_turn(sid, (question or "").strip(), text)

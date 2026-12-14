@@ -169,6 +169,8 @@ class StupaChatConfig(BaseModel):
     rag_corpus: StupaRagCorpus = "website"
     # Reply to a message with abusive words (app/services/abuse_filter.py); the model is not called.
     abuse_reply: str = "Please keep the conversation respectful. I can help with questions about Stupa."
+    # Reply to "who are you?" (app/services/identity_question.py); the model is not called.
+    identity_reply: str = "I am Stupa voice assistant. Ask me anything about Stupa Sports Analytics."
     # Earlier messages (questions + answers) sent to the model with each question.
     history_messages: int = Field(default=15, ge=0, le=30)
     # Public load limits (app/services/website_limits.py); 0 turns a limit off.
