@@ -21,6 +21,7 @@ from langchain_core.runnables.history import RunnableWithMessageHistory
 from app.config.settings import get_settings
 from app.services.abuse_filter import is_abusive
 from app.services.identity_question import is_identity_question
+from app.services.other_org_question import asks_about_other_org
 from app.services.website_limits import answer_slot, over_hourly_limit
 from app.services.chat_memory import get_message_history
 from app.services.vector_store import CorpusMode, similarity_search
@@ -444,13 +445,29 @@ def _clean_website_answer(text: str, idk: str, question: str = "") -> str:
     return _tidy_website_answer(_strip_context_lead(text), question)
 
 
+def _website_search_query(question: str) -> str:
+    """Website search text: anchor to Stupa when the message does not name it.
+
+    "iska ceo kon h" / "who is the CEO" would otherwise match a customer quote such as
+    "<name> - CEO, <other company>"; adding the company name ranks Stupa's own pages first.
+    The model gets the same text, so "iska" / "its" is read as Stupa.
+    """
+    q = (question or "").strip()
+    if not q or re.search(r"stupa", q, re.IGNORECASE):
+        return q
+    return f"{q} Stupa Sports Analytics"
+
+
 def _fixed_website_reply(question: str) -> str | None:
-    """Website messages answered with a fixed line, without the model: abuse, "who are you"."""
+    """Website messages answered with a fixed line, without the model: abuse, "who are you",
+    and roles at other organisations ("Who is the CEO of MLTT?")."""
     s = get_settings().stupa_chat
     if is_abusive(question):
         return s.abuse_reply
     if is_identity_question(question):
         return s.identity_reply
+    if asks_about_other_org(question):
+        return "I don't know"
     return None
 
 
@@ -551,7 +568,8 @@ def _answer_question_impl(
     if text is not None:
         _record_turn(sid, (question or "").strip(), text)
         return text, []
-    context, q, sources = _retrieve_with(retriever, question, corpus)
+    search_q = _website_search_query(question) if website_cleanup else question
+    context, q, sources = _retrieve_with(retriever, search_q, corpus)
     if not sources:
         text = no_answer_text or "I don't know"
         _apply_stripped_answer_to_history(sid, text)
@@ -635,8 +653,9 @@ async def _stream_answer_impl(
         yield {"type": "done"}
         return
 
+    search_q = _website_search_query(question) if website_cleanup else question
     context, q, sources = await asyncio.to_thread(
-        _retrieve_with, retriever, question, corpus
+        _retrieve_with, retriever, search_q, corpus
     )
     yield {"type": "sources", "chunks": sources}
 

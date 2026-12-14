@@ -205,6 +205,13 @@ def _send_email_api_url() -> str:
     return (get_settings().demo_booking.send_email_url or "").strip()
 
 
+# Shown when the demo request could not be sent; the cause is logged, not shown.
+_SUBMIT_FAILED_REPLY = (
+    "Sorry, we couldn't submit your demo request right now. "
+    "Reply **yes** to try again or **no** to cancel."
+)
+
+
 def _format_response_snippet(text: str, limit: int = 900) -> str:
     t = (text or "").strip()
     if not t:
@@ -461,11 +468,7 @@ def try_process(
             except (urllib.error.URLError, OSError) as e:
                 logger.exception("demo_booking_send_email_network_failed")
                 print(f"[demo-booking] send-email ERROR: {e!s}", flush=True)
-                return DemoTurnResult(
-                    f"Submit failed ({e!s}). Check the server or try again. "
-                    "Reply **yes** to retry or **no** to cancel.",
-                    _payload(sid, s),
-                )
+                return DemoTurnResult(_SUBMIT_FAILED_REPLY, _payload(sid, s))
 
             print(f"[demo-booking] send-email response status={status}", flush=True)
             logger.info(
@@ -474,11 +477,14 @@ def try_process(
             )
 
             if status >= 400:
-                snippet = _format_response_snippet(response_text, 400)
+                # Details go to the server log only, never to the visitor.
+                logger.error(
+                    "demo_booking_send_email_rejected | status=%s body=%s",
+                    status,
+                    _format_response_snippet(response_text, 400),
+                )
                 return DemoTurnResult(
-                    f"## Submit failed (HTTP {status})\n\n"
-                    f"```\n{snippet}\n```\n\n"
-                    "Reply **yes** to retry or **no** to cancel.",
+                    _SUBMIT_FAILED_REPLY,
                     _payload(sid, s),
                 )
 
