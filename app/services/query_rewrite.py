@@ -14,11 +14,12 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 _PROMPT = (
-    "Rewrite the user's question as one short English search query for the help guides of "
-    "a sports event management system (events, registration, players, fixtures, schedule, "
-    "scoring and streaming, printing, rankings, display settings, leaderboard). Use the "
-    "names of screens, buttons and settings the user most likely means. Output only the "
-    "query, with no explanation and no quotes.\n\nQuestion: {question}\nQuery:"
+    "Rewrite the user's message as one short, correctly spelled English question for the help "
+    "guides of a sports event management system (events, registration, players, fixtures, "
+    "schedule, scoring and streaming, printing, rankings, display settings, leaderboard). "
+    "Translate it if it is in another language. Keep the user's own words for the feature and "
+    "add nothing they did not ask about: no extra features, steps or button names. Output only "
+    "the question, with no explanation and no quotes.\n\nQuestion: {question}\nEnglish question:"
 )
 
 
@@ -36,7 +37,7 @@ def rewrite(question: str) -> str | None:
         text = " ".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in text)
     text = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL)
     line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
-    line = line.strip("\"'` ").removeprefix("Query:").strip()
+    line = line.strip("\"'` ").removeprefix("English question:").removeprefix("Query:").strip()
     if not line or len(line) > 200 or line.casefold() == question.strip().casefold():
         return None
     return line

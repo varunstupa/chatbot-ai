@@ -412,3 +412,58 @@ def test_no_duplicate_when_the_model_already_gives_the_path(other_screen):
     text, _ = _streamed_text(_ask(client, "What are the predefined templates?", stream=True))
     assert not text.startswith(OPENING)
     assert text.count("from the sidebar") == 1
+
+
+# ---------- greetings and thanks ----------
+
+
+@pytest.mark.parametrize("text, start", [
+    ("Hii", "Hi! I'm your event assistant"),
+    ("hello!!", "Hi! I'm your event assistant"),
+    ("Hiiiii 👋", "Hi! I'm your event assistant"),
+    ("good morning team", "Hi! I'm your event assistant"),
+    ("Hola", "¡Hola!"),
+    ("Hallo", "Hallo!"),
+    ("Bonjour", "Bonjour"),
+    ("namaste ji", "Namaste!"),
+    ("नमस्ते", "नमस्ते!"),
+    ("thanks", "Glad I could help"),
+    ("ok thank you so much", "Glad I could help"),
+    ("hi, thanks!", "Glad I could help"),
+    ("Danke", "Gern geschehen"),
+    ("dhanyavad", "Khushi hui"),
+    ("धन्यवाद", "मदद करके"),
+])
+def test_greetings_and_thanks_get_a_friendly_reply(text, start):
+    from app.services import small_talk
+
+    assert small_talk.reply(text).startswith(start)
+
+
+@pytest.mark.parametrize("text", [
+    "Hi, how do I create a tournament?",
+    "hello I can't add players",
+    "Why do I get \"Event Already Exists\"?",
+    "ok so how do I print the draw",
+    "thanks, and how do I add umpires?",
+    "add categories",
+    "",
+])
+def test_questions_are_not_small_talk(text):
+    from app.services import small_talk
+
+    assert small_talk.reply(text) is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_greeting_skips_guides_and_model(scripted, stream):
+    client, pipeline = scripted(["should not be used"])
+    r = _ask(client, "Hii", stream=stream)
+    assert r.status_code == 200
+    if stream:
+        text, done = _streamed_text(r)
+        assert done["answer"] == text
+    else:
+        text = r.json()["answer"]
+    assert text.startswith("Hi! I'm your event assistant")
+    assert pipeline.prompts == []  # no retrieval, no model call

@@ -11,7 +11,7 @@ from app.config.settings import get_settings
 from app.knowledge import service as knowledge
 from app.services import query_rewrite, reranker
 from app.services.auth import CallerScope
-from app.services.language import QuestionLanguage, is_hinglish
+from app.services.language import QuestionLanguage, detect_language, is_hinglish
 from app.knowledge.parser import SPORTS_BY_ID
 from app.knowledge.service import Hit
 from app.utils.logger import get_logger
@@ -218,6 +218,12 @@ def _weak(hits: list[Hit]) -> bool:
     return not hits or min(h.distance for h in hits) > get_settings().app_chat.rewrite_above
 
 
+def _non_english(question: str) -> bool:
+    """Not (reliably) English. Unsure counts as not English: "Hoe maak ik een toernooi aan?" is unsure."""
+    language = detect_language(question)
+    return language is None or language.code != "en"
+
+
 def _trace_inputs(inputs: dict) -> dict:
     return {k: inputs.get(k) for k in ("question", "route", "sport")}
 
@@ -263,13 +269,14 @@ def retrieve(
         result.routed = True
 
     # Hindi in English letters is matched poorly by the embedding model, so it is always searched
-    # again as English; other questions only when the first search found too little.
+    # again as English. Other languages too with rewrite_non_english (the better search wins);
+    # English questions only when the first search found too little.
     hinglish = is_hinglish(question or "")
     if (
         not routed
         and cfg.rewrite_weak_questions
-        and (hinglish or _weak(hits))
         and not _VAGUE_RE.search(question or "")
+        and (hinglish or _weak(hits) or (cfg.rewrite_non_english and _non_english(question or "")))
     ):
         query = query_rewrite.rewrite(question)
         if query:
@@ -281,7 +288,8 @@ def retrieve(
                 again = again_routed + [h for h in again if h.chunk_id not in taken][: max(cfg.top_k - len(again_routed), 0)]
                 result.routed = True
             better = again and (not hits or min(h.distance for h in again) < min(h.distance for h in hits))
-            if again and (hinglish or better):
+            # The English question matching a guide's own question (routed) beats any distance.
+            if again and (hinglish or better or again_routed):
                 hits, named, result.rewritten = again, named_too, query
                 logger.info("app_chat_rewrite | used | query=%s", query)
 

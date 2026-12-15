@@ -32,7 +32,7 @@ from app.models.schemas import (
     UsageResetRequest,
 )
 from app.knowledge import service as knowledge
-from app.services import app_chat, chat_limits, chat_store, llm_warmup, tracing
+from app.services import app_chat, chat_limits, chat_store, llm_warmup, small_talk, tracing
 from app.services.auth import CallerScope, require_scope, require_service_key
 from app.services.chat_memory import get_message_history
 from app.services.language import detect_language
@@ -198,6 +198,20 @@ def _store_chat(
     return record.message_id
 
 
+async def _small_talk(
+    scope: CallerScope, body: QueryRequest, q: str, session_id: str, reply: str,
+    reservation: chat_limits.Reservation, streamed: bool,
+) -> str:
+    """A greeting or thanks: no guides, no model, and it does not count against the limits."""
+    await chat_limits.limits.refund(reservation)
+    logger.info("app_chat_small_talk | tenant=%s", scope.tenant)
+    return _store_chat(
+        scope, body, session_id=session_id, question=q, answer=reply, outcome=chat_store.ANSWERED,
+        screen_title=_screen_title(scope, body), language=detect_language(reply), holder={},
+        started=time.monotonic(), first_token=None, streamed=streamed, message_id=reservation.request_id,
+    )
+
+
 async def _answer_json(
     body: QueryRequest,
     request: Request,
@@ -209,6 +223,12 @@ async def _answer_json(
     q = _question(body)
     session_id = _client_session_id(body.session_id, request)
     scoped = _scoped_session_id(scope, session_id)
+
+    small = small_talk.reply(q)
+    if small is not None:
+        message_id = await _small_talk(scope, body, q, session_id, small, reservation, streamed=False)
+        _attach_session(response, session_id)
+        return QueryResponse(answer=small, chunks=[], session_id=session_id, message_id=message_id)
 
     s = get_settings()
     language = detect_language(q)
@@ -298,6 +318,25 @@ def _answer_stream(
 
     def _line(obj: dict) -> str:
         return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+    small = small_talk.reply(q)
+    if small is not None:
+        async def small_talk_events():
+            yield _line({"type": "session", "session_id": session_id})
+            yield _line({"type": "sources", "chunks": []})
+            yield _line({"type": "token", "text": small})
+            message_id = await _small_talk(scope, body, q, session_id, small, reservation, streamed=True)
+            done = {"type": "done", "answer": small, "message_id": message_id}
+            if reservation.usage:
+                done["usage"] = reservation.usage
+            yield _line(done)
+
+        return StreamingResponse(
+            small_talk_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                     "X-Accel-Buffering": "no", "X-Session-Id": session_id},
+        )
 
     async def sse_events():
         # Tokens stream as they arrive. Text is held while it could still spell NO_ANSWER,

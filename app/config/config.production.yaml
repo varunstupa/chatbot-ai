@@ -155,6 +155,7 @@ app_chat:
   # query and searched again (~1 s extra, only for those questions).
   rewrite_weak_questions: true
   rewrite_above: 0.47
+  rewrite_non_english: true   # every non-English question is searched as English too (1 short model call)
   # "Did you mean": a question about the modules that gets no answer is offered the closest
   # suggested questions of the guides. A question outside the modules (checked by the
   # model, ~1 s, only for unanswered questions) keeps the plain no-answer message.

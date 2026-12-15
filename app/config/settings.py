@@ -381,6 +381,10 @@ class AppChatConfig(BaseModel):
     # search runs again. Costs one extra model call, only for those questions.
     rewrite_weak_questions: bool = False
     rewrite_above: float = Field(default=0.47, gt=0)
+    # Also search every non-English question again as English, and keep the better search
+    # (needs rewrite_weak_questions). The embedding model matched "¿Cómo creo un torneo?" to the
+    # Awards guides; the English search finds Create Event. One extra short model call.
+    rewrite_non_english: bool = False
     # When a question about the modules gets no answer, the closest suggested questions of
     # the guides are offered ("Did you mean"). Only those within this distance; a question
     # with none that close is not about the modules and gets the plain no-answer message.
