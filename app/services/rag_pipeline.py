@@ -22,6 +22,7 @@ from app.config.settings import get_settings
 from app.services.abuse_filter import is_abusive
 from app.services.identity_question import is_identity_question
 from app.services.other_org_question import asks_about_other_org
+from app.services.person_question import person_answer
 from app.services.website_limits import answer_slot, over_hourly_limit
 from app.services.chat_memory import get_message_history
 from app.services.vector_store import CorpusMode, similarity_search
@@ -146,8 +147,11 @@ def _visible_history(inputs: dict) -> list:
     """Earlier turns shown to the model. ``use_history`` False hides them; they are still kept."""
     if not inputs.get("use_history", True):
         return []
-    n = get_settings().stupa_chat.history_messages
+    cfg = get_settings().stupa_chat
+    n = cfg.history_messages
     history = inputs.get("history") or []
+    if cfg.history_questions_only:
+        history = [m for m in history if getattr(m, "type", "") == "human"]
     return history[-n:] if n > 0 else []
 
 
@@ -460,7 +464,8 @@ def _website_search_query(question: str) -> str:
 
 def _fixed_website_reply(question: str) -> str | None:
     """Website messages answered with a fixed line, without the model: abuse, "who are you",
-    and roles at other organisations ("Who is the CEO of MLTT?")."""
+    roles at other organisations ("Who is the CEO of MLTT?") and "Who is <Stupa person>?"
+    (from the team directory)."""
     s = get_settings().stupa_chat
     if is_abusive(question):
         return s.abuse_reply
@@ -468,7 +473,7 @@ def _fixed_website_reply(question: str) -> str | None:
         return s.identity_reply
     if asks_about_other_org(question):
         return "I don't know"
-    return None
+    return person_answer(question)
 
 
 def _record_turn(session_id: str, question: str, answer: str) -> None:

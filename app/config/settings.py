@@ -173,6 +173,9 @@ class StupaChatConfig(BaseModel):
     identity_reply: str = "I am Stupa voice assistant. Ask me anything about Stupa Sports Analytics."
     # Earlier messages (questions + answers) sent to the model with each question.
     history_messages: int = Field(default=15, ge=0, le=30)
+    # True: only the user's earlier questions are sent, never the model's earlier answers.
+    # A small model copies earlier answers ("X works under Y") onto the next person.
+    history_questions_only: bool = False
     # Public load limits (app/services/website_limits.py); 0 turns a limit off.
     questions_per_hour: int = Field(default=0, ge=0, le=10_000)  # per chat session
     max_concurrent: int = Field(default=0, ge=0, le=1_000)       # questions answered at once

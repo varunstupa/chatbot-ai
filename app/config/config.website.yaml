@@ -65,9 +65,11 @@ website_vector_store:
 
 stupa_chat:
   rag_corpus: "website"
-  # Earlier messages sent with each question (stored: last 15). Keeps the prompt
-  # inside Ollama's 4096-token window, where the rules at the top would be cut off.
-  history_messages: 6
+  # Only the previous question goes with each question, never earlier answers: with
+  # answers in the prompt the 2b model copied "X works under Y" onto the next person
+  # (2026-12-14 test: 3 people of 55 got a wrong manager in one session, 0 in new sessions).
+  history_messages: 1
+  history_questions_only: true
   # Public load limits (app/services/website_limits.py). Per chat session per hour, and
   # questions answered at once; above them a short reply is sent without the model.
   questions_per_hour: 30
