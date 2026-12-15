@@ -185,7 +185,12 @@ app_chat:
 
 llm:
   # Use "local" or "ollama" for Ollama → local_model_name must match `ollama list`.
-  provider: "local"
+  # "bedrock": a model on Amazon Bedrock (key: AWS_BEARER_TOKEN_BEDROCK in .env).
+  # LLM_PROVIDER in .env overrides this (bedrock | local).
+  provider: "bedrock"
+  bedrock_model_name: "mistral.ministral-3-8b-instruct"  # Ministral 3 8B
+  bedrock_region: "ap-south-1"   # Mumbai; AWS_REGION (eu-west-1) is the S3 bucket's region
+  bedrock_max_tokens: 1024
   # Tested 2026-10-20 (16 questions x 2 runs per value): accuracy 0 -> 95.8%, 0.2 -> 92.7%,
   # 0.5 -> 95.8%, 0.8 -> 92.7% (1 answer = 3%, so no real gain), while answers to the same
   # question varied 0% / 30% / 54% / 60% and above 0 the model broke the NO_ANSWER rule more

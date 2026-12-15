@@ -156,8 +156,14 @@ cors:
     - "http://127.0.0.1:3000"
 
 llm:
+  # provider "bedrock" → Ministral 3 8B on Amazon Bedrock (app/services/bedrock_chat.py), the
+  # same model as the admin chat; no Ollama needed. Key: AWS_BEARER_TOKEN_BEDROCK in .env.website.
   # provider "local" → ChatOllama(base_url=local_base_url, model=local_model_name).
-  provider: "local"
+  # LLM_PROVIDER in .env.website overrides this (bedrock | local).
+  provider: "bedrock"
+  bedrock_model_name: "mistral.ministral-3-8b-instruct"
+  bedrock_region: "ap-south-1"   # Mumbai
+  bedrock_max_tokens: 1024
   # Tested 2026-10-20 (16 questions x 2 runs per value): accuracy 0 -> 95.8%, 0.2 -> 92.7%,
   # 0.5 -> 95.8%, 0.8 -> 92.7% (1 answer = 3%, so no real gain), while answers to the same
   # question varied 0% / 30% / 54% / 60% and above 0 the model broke the NO_ANSWER rule more

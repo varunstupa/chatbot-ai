@@ -8,7 +8,7 @@ from threading import Lock
 from typing import Any, Literal, Optional
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.exceptions import SettingsError
@@ -619,14 +619,29 @@ class LLMConfig(BaseModel):
     # CPU threads per answer (Ollama num_thread). Set it when Ollama has only part of the
     # server's cores (a CPU-limited container); None: Ollama's default (all physical cores).
     local_num_thread: Optional[int] = Field(default=None, gt=0)
+    # provider "bedrock": a model on Amazon Bedrock, Converse API (app/services/bedrock_chat.py).
+    # Key: AWS_BEARER_TOKEN_BEDROCK in .env. Region: bedrock_region, else AWS_REGION.
+    bedrock_model_name: str = "mistral.ministral-3-8b-instruct"
+    bedrock_region: Optional[str] = None
+    bedrock_max_tokens: int = Field(default=1024, gt=0)
 
     @field_validator("provider")
     @classmethod
     def provider_allowed(cls, v: str) -> str:
-        allowed = {"local", "ollama"}
+        v = (v or "").strip().lower()
+        allowed = {"bedrock", "local", "ollama"}
         if v not in allowed:
             raise ValueError(f"llm.provider must be one of {sorted(allowed)}")
         return v
+
+    @property
+    def is_local(self) -> bool:
+        return self.provider in ("local", "ollama")
+
+    @property
+    def model_name(self) -> str:
+        """Model of the active provider (for logs, traces, stored chats)."""
+        return self.local_model_name if self.is_local else self.bedrock_model_name
 
 
 class ChatStoreConfig(BaseModel):
@@ -858,6 +873,27 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="VOICE_SESSION_SIGNING_KEY",
     )
+
+    # Switch between Claude on Bedrock and the local Ollama model: "bedrock" or "local".
+    # Overrides llm.provider from the YAML.
+    llm_provider: Optional[str] = Field(
+        default=None,
+        validation_alias="LLM_PROVIDER",
+    )
+
+    # Amazon Bedrock API key (llm.provider: bedrock). AWS_REGION is only the fallback when
+    # llm.bedrock_region is empty (it is also the S3 region of uploaded documents).
+    aws_bearer_token_bedrock: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias="AWS_BEARER_TOKEN_BEDROCK",
+    )
+    aws_region: Optional[str] = Field(default=None, validation_alias="AWS_REGION")
+
+    @model_validator(mode="after")
+    def _apply_llm_provider(self) -> "Settings":
+        if self.llm_provider and self.llm_provider.strip():
+            self.llm.provider = LLMConfig.provider_allowed(self.llm_provider)
+        return self
 
     jira_api_token: Optional[SecretStr] = Field(
         default=None,

@@ -35,6 +35,13 @@ Retriever = Callable[[str], tuple[str, list[dict]]]
 
 
 def _is_backend_llm_error(exc: BaseException) -> bool:
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        if isinstance(exc, (BotoCoreError, ClientError)):
+            return True
+    except ImportError:
+        pass
     text = str(exc).lower()
     return (
         "ollama" in text
@@ -62,6 +69,12 @@ def _friendly_llm_error_message(exc: BaseException) -> str:
             "Try: `ollama pull <model>` then `ollama run <model>` and check "
             "`ollama ps` / server logs."
         )
+    if s.llm.provider == "bedrock":
+        return (
+            f"{raw} — Bedrock model `{s.llm.bedrock_model_name}`. Check "
+            f"AWS_BEARER_TOKEN_BEDROCK, region `{s.llm.bedrock_region or s.aws_region}`, "
+            "and model access in the Bedrock console."
+        )
     return raw
 
 
@@ -74,6 +87,16 @@ _chain_with_history: RunnableWithMessageHistory | None = None
 
 def _build_llm(temperature: float | None = None):
     s = get_settings()
+    if not s.llm.is_local:
+        from app.services.bedrock_chat import ChatBedrock
+
+        return ChatBedrock(
+            model=s.llm.bedrock_model_name,
+            region=(s.llm.bedrock_region or s.aws_region or "").strip() or None,
+            api_key=s.aws_bearer_token_bedrock,
+            max_tokens=s.llm.bedrock_max_tokens,
+            temperature=s.llm.temperature if temperature is None else temperature,
+        )
     from langchain_ollama import ChatOllama
 
     return ChatOllama(

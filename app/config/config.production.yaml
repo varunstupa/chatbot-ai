@@ -194,7 +194,13 @@ app_chat:
 
 llm:
   # provider "local" → ChatOllama(base_url=local_base_url, model=local_model_name).
-  provider: "local"
+  # provider "bedrock" → Ministral 3 8B on Amazon Bedrock (app/services/bedrock_chat.py).
+  # LLM_PROVIDER in .env overrides this (bedrock | local). Key: AWS_BEARER_TOKEN_BEDROCK.
+  # local needs the ollama containers: docker compose --profile ollama up -d
+  provider: "bedrock"
+  bedrock_model_name: "mistral.ministral-3-8b-instruct"  # 2026-12-15 eval: 97.3-99.3%, median 1.5 s
+  bedrock_region: "ap-south-1"   # Mumbai; AWS_REGION is the S3 bucket's region, not this
+  bedrock_max_tokens: 1024
   # Tested 2026-10-20 (16 questions x 2 runs per value): accuracy 0 -> 95.8%, 0.2 -> 92.7%,
   # 0.5 -> 95.8%, 0.8 -> 92.7% (1 answer = 3%, so no real gain), while answers to the same
   # question varied 0% / 30% / 54% / 60% and above 0 the model broke the NO_ANSWER rule more

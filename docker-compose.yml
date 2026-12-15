@@ -1,15 +1,19 @@
 # Stupa RAG chatbot — full stack.
 #
 # Containers:
-#   1. ollama        — the LLM server (serves qwen3.5:2b-q4_K_M on :11434)
-#   2. ollama-pull   — one-shot helper that pulls the model into ollama, then exits
-#   3. redis         — per-user question-limit counters and usage stream (chat_limits)
-#   4. backend       — FastAPI API + bundled Node/Playwright crawler (:8000)
+#   1. redis         — per-user question-limit counters and usage stream (chat_limits)
+#   2. backend       — FastAPI API + bundled Node/Playwright crawler (:8000)
+#   Only with the "ollama" profile (LLM_PROVIDER=local):
+#   3. ollama        — the local LLM server (serves qwen3.5:2b-q4_K_M on :11434)
+#   4. ollama-pull   — one-shot helper that pulls the model into ollama, then exits
 #
+# The answers come from Amazon Bedrock by default (LLM_PROVIDER=bedrock and
+# AWS_BEARER_TOKEN_BEDROCK in .env), so no ollama container is needed.
 # ChromaDB is NOT a container: it runs embedded inside `backend` and persists to the
-# `app-data` volume. So steady state = 3 running containers (ollama + redis + backend).
+# `app-data` volume. So steady state = 2 running containers (redis + backend).
 #
 # Bring up:   docker compose up -d --build
+# Local LLM:  set LLM_PROVIDER=local in .env, then docker compose --profile ollama up -d --build
 # Logs:       docker compose logs -f backend
 # Stop:       docker compose down            (add -v to also wipe volumes/data)
 
@@ -17,6 +21,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: stupa-ollama
+    profiles: ["ollama"]                     # only for LLM_PROVIDER=local
     environment:
       # Answers written at the same time (admin + website share this Ollama). Above 1, all
       # waiting questions start at once instead of queueing; each answer is slower while
@@ -52,6 +57,7 @@ services:
   ollama-pull:
     image: ollama/ollama:latest
     container_name: stupa-ollama-pull
+    profiles: ["ollama"]
     depends_on:
       ollama:
         condition: service_healthy
@@ -81,10 +87,13 @@ services:
     image: stupa-chatbot-backend:latest
     container_name: stupa-backend
     depends_on:
+      # required: false — waited for only when the "ollama" profile runs them.
       ollama:
         condition: service_healthy
+        required: false
       ollama-pull:
         condition: service_completed_successfully   # model is present before API starts
+        required: false
       redis:
         condition: service_healthy
     env_file:
@@ -96,7 +105,7 @@ services:
     #   KNOWLEDGE_SERVICE_KEY    guide listing and /upload (header X-Service-Key).
     # Never set APP_CHAT_ALLOW_UNVERIFIED_DEV_TOKENS here.
     environment:
-      - APP_ENV=production                    # loads app/config/config.production.yaml (ollama URL)
+      - APP_ENV=production                    # loads app/config/config.production.yaml (Bedrock model + region)
       - SEED_ON_START=1                        # first run: build the vector DBs automatically
       - SEED_CRAWL_DOMAIN=stupasports.ai       # crawl this site into the website corpus (set "" to skip)
       - REDIS_URL=redis://redis:6379/0         # the redis service above (overrides .env)
@@ -114,8 +123,12 @@ services:
   # Website-only stack (public Stupa website chat + voice), separate from the admin chat.
   # Not started by a plain `docker compose up`; start it with:
   #   docker compose --profile website up -d --build website-backend
-  # By default it uses the admin stack's `ollama` (shared model and queue; see llm in
-  # app/config/config.website.yaml). For its own Ollama with a CPU limit, so website
+  # It answers with Ministral 3 8B on Amazon Bedrock (LLM_PROVIDER=bedrock and
+  # AWS_BEARER_TOKEN_BEDROCK in .env.website), so it needs no Ollama.
+  # With LLM_PROVIDER=local it uses the admin stack's `ollama` (start it too:
+  # docker compose --profile website --profile ollama up -d --build website-backend).
+  # Shared model and queue; see llm in
+  # app/config/config.website.yaml. For its own Ollama with a CPU limit, so website
   # traffic cannot slow the admin chat: set local_base_url to http://website-ollama:11434
   # and local_num_thread to WEBSITE_OLLAMA_CPUS in config.website.yaml, change the
   # website-backend depends_on below to website-ollama / website-ollama-pull, and rebuild.
@@ -162,13 +175,17 @@ services:
     container_name: stupa-website-backend
     depends_on:
       # Shared Ollama of the admin stack (own Ollama: website-ollama / website-ollama-pull).
+      # required: false — waited for only with LLM_PROVIDER=local and --profile ollama.
       ollama:
         condition: service_healthy
+        required: false
       ollama-pull:
         condition: service_completed_successfully
+        required: false
     env_file:
-      # Website keys only: DEEPGRAM_API_KEY, VOICE_SESSION_SIGNING_KEY, CHAT_STORE_MONGODB_URI
-      # (voice ledger), JIRA_* (tickets). No gateway secret, AWS or LangSmith keys needed.
+      # Website keys only: LLM_PROVIDER, AWS_BEARER_TOKEN_BEDROCK (Bedrock answers),
+      # DEEPGRAM_API_KEY, VOICE_SESSION_SIGNING_KEY, CHAT_STORE_MONGODB_URI (voice ledger),
+      # JIRA_* (tickets). No gateway secret, S3 or LangSmith keys needed.
       - path: ${WEBSITE_ENV_FILE:-.env.website}
         required: false
     environment:

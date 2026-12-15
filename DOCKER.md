@@ -1,7 +1,8 @@
 # Docker Deployment Guide
 
 Full containerized deployment of the Stupa RAG chatbot: FastAPI API, embedded ChromaDB,
-the Node/Playwright website crawler, and a local Ollama LLM.
+the Node/Playwright website crawler. Answers come from Amazon Bedrock (Ministral 3 8B) by
+default, or from a local Ollama LLM with `LLM_PROVIDER=local` (section 4).
 
 ---
 
@@ -9,13 +10,13 @@ the Node/Playwright website crawler, and a local Ollama LLM.
 
 | # | Container | Image | Role | Lifetime |
 |---|-----------|-------|------|----------|
-| 1 | `stupa-ollama` | `ollama/ollama` | Serves the LLM (`qwen3.5:2b-q4_K_M`) on port 11434 | long-running |
-| 2 | `stupa-ollama-pull` | `ollama/ollama` | Pulls the model into Ollama, then **exits 0** | one-shot |
-| 3 | `stupa-redis` | `redis` | Question-limit counters and usage stream (`chat_limits`) | long-running |
-| 4 | `stupa-backend` | built from `Dockerfile` | FastAPI API on port 8000 **+ bundled crawler** | long-running |
+| 1 | `stupa-redis` | `redis` | Question-limit counters and usage stream (`chat_limits`) | long-running |
+| 2 | `stupa-backend` | built from `Dockerfile` | FastAPI API on port 8000 **+ bundled crawler** | long-running |
+| 3 | `stupa-ollama` | `ollama/ollama` | Local LLM (`qwen3.5:2b-q4_K_M`) on port 11434 — **`--profile ollama` only** | long-running |
+| 4 | `stupa-ollama-pull` | `ollama/ollama` | Pulls the model into Ollama, then **exits 0** — **`--profile ollama` only** | one-shot |
 
-**Steady state = 3 running containers** (`stupa-ollama` + `stupa-redis` + `stupa-backend`).
-`stupa-ollama-pull` runs once at startup and stops.
+**Steady state = 2 running containers** (`stupa-redis` + `stupa-backend`) with Bedrock.
+With `LLM_PROVIDER=local` and `--profile ollama`: 3, plus `stupa-ollama-pull` once at startup.
 
 ### Why not more containers?
 
@@ -106,7 +107,31 @@ Interactive API docs: <http://localhost:8000/docs>
 
 ---
 
-## 4. How the Ollama LLM is deployed
+## 4. Which model answers: Bedrock (default) or local Ollama
+
+Production answers with **Ministral 3 8B on Amazon Bedrock** (`mistral.ministral-3-8b-instruct`,
+region `ap-south-1`, set in `app/config/config.production.yaml` → `llm.bedrock_*`). It needs
+no Ollama container. Put these two lines in the server's `.env`:
+
+```bash
+LLM_PROVIDER=bedrock                 # bedrock | local
+AWS_BEARER_TOKEN_BEDROCK=<Bedrock API key>
+```
+
+Then `docker compose up -d --build` starts only `redis` + `backend`.
+
+Eval of 2026-12-15 (`scripts/eval_answers.py`, 50 questions): Bedrock 97.3–99.3%, median
+1.5 s per answer; local qwen3.5:2b 95.0%, median 2.5 s. About 1,080 input + 55 output tokens
+per question (~$6 a month for 30,000 questions at $0.18 per 1M tokens in Mumbai).
+
+If the answers fail, the backend log names the cause: a wrong or expired key, the region, or no
+model access for the AWS account.
+
+**Back to the local model:** set `LLM_PROVIDER=local` in `.env`, then
+`docker compose --profile ollama up -d --build`. That also starts the two Ollama containers
+described below.
+
+## 5. How the Ollama LLM is deployed (LLM_PROVIDER=local only)
 
 1. The `ollama` service uses the official `ollama/ollama` image, which runs `ollama serve`.
    Pulled models persist in the **`ollama-models`** volume (`/root/.ollama`) — pulled once,
@@ -129,7 +154,7 @@ OLLAMA_MODEL=llama3.1:8b-instruct-q4_K_M   # e.g. a larger model
 llm:
   local_model_name: "llama3.1:8b-instruct-q4_K_M"
 ```
-Then `docker compose up -d --build backend ollama-pull`.
+Then `docker compose --profile ollama up -d --build backend ollama-pull`.
 
 ### Enabling GPU
 
