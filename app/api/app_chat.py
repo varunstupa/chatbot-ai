@@ -187,7 +187,7 @@ def _store_chat(
             retrieval_mode=result.mode if result else None,
             doc_ids=sorted({h.doc_id for h in result.hits}) if result else [],
             sources=[{"title": h.title, "section": h.section} for h in result.hits] if result else [],
-            model=llm.local_model_name,
+            model=llm.model_name,
             first_token_ms=_ms(first_token, started),
             total_ms=_ms(time.monotonic(), started),
             streamed=streamed,

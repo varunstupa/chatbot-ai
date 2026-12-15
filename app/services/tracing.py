@@ -133,7 +133,7 @@ def question(
             extra={"metadata": {
                 "tenant": tenant, "role": role, "session_id": session_id, "route": route,
                 "sport": sport, "language": language, "streamed": streamed,
-                "model": get_settings().llm.local_model_name,
+                "model": get_settings().llm.model_name,
             }},
         )
         run.post()

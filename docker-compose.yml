@@ -1,15 +1,19 @@
 # Stupa RAG chatbot — full stack.
 #
 # Containers:
-#   1. ollama        — the LLM server (serves qwen3.5:2b-q4_K_M on :11434)
-#   2. ollama-pull   — one-shot helper that pulls the model into ollama, then exits
-#   3. redis         — per-user question-limit counters and usage stream (chat_limits)
-#   4. backend       — FastAPI API + bundled Node/Playwright crawler (:8000)
+#   1. redis         — per-user question-limit counters and usage stream (chat_limits)
+#   2. backend       — FastAPI API + bundled Node/Playwright crawler (:8000)
+#   Only with the "ollama" profile (LLM_PROVIDER=local):
+#   3. ollama        — the local LLM server (serves qwen3.5:2b-q4_K_M on :11434)
+#   4. ollama-pull   — one-shot helper that pulls the model into ollama, then exits
 #
+# The answers come from Amazon Bedrock by default (LLM_PROVIDER=bedrock and
+# AWS_BEARER_TOKEN_BEDROCK in .env), so no ollama container is needed.
 # ChromaDB is NOT a container: it runs embedded inside `backend` and persists to the
-# `app-data` volume. So steady state = 3 running containers (ollama + redis + backend).
+# `app-data` volume. So steady state = 2 running containers (redis + backend).
 #
 # Bring up:   docker compose up -d --build
+# Local LLM:  set LLM_PROVIDER=local in .env, then docker compose --profile ollama up -d --build
 # Logs:       docker compose logs -f backend
 # Stop:       docker compose down            (add -v to also wipe volumes/data)
 
@@ -17,6 +21,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: stupa-ollama
+    profiles: ["ollama"]                     # only for LLM_PROVIDER=local
     environment:
       # Answers written at the same time (admin + website share this Ollama). Above 1, all
       # waiting questions start at once instead of queueing; each answer is slower while
@@ -52,6 +57,7 @@ services:
   ollama-pull:
     image: ollama/ollama:latest
     container_name: stupa-ollama-pull
+    profiles: ["ollama"]
     depends_on:
       ollama:
         condition: service_healthy
@@ -81,10 +87,13 @@ services:
     image: stupa-chatbot-backend:latest
     container_name: stupa-backend
     depends_on:
+      # required: false — waited for only when the "ollama" profile runs them.
       ollama:
         condition: service_healthy
+        required: false
       ollama-pull:
         condition: service_completed_successfully   # model is present before API starts
+        required: false
       redis:
         condition: service_healthy
     env_file:
@@ -96,7 +105,7 @@ services:
     #   KNOWLEDGE_SERVICE_KEY    guide listing and /upload (header X-Service-Key).
     # Never set APP_CHAT_ALLOW_UNVERIFIED_DEV_TOKENS here.
     environment:
-      - APP_ENV=production                    # loads app/config/config.production.yaml (ollama URL)
+      - APP_ENV=production                    # loads app/config/config.production.yaml (Bedrock model + region)
       - SEED_ON_START=1                        # first run: build the vector DBs automatically
       # No website crawl here: this stack serves the admin chat only. The public website
       # chat runs from the website-only-container branch, which crawls stupasports.ai itself.

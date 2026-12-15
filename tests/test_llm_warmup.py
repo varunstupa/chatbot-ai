@@ -20,6 +20,19 @@ class _InlineThread:
         self._target()
 
 
+@pytest.fixture(autouse=True)
+def local_provider(monkeypatch):
+    """The warm-up only applies to the local (Ollama) model."""
+    monkeypatch.setattr(llm_warmup.get_settings().llm, "provider", "local")
+
+
+def test_bedrock_needs_no_warm_up(monkeypatch):
+    monkeypatch.setattr(llm_warmup.get_settings().llm, "provider", "bedrock")
+    monkeypatch.setattr(llm_warmup, "_last_started", 0.0)
+    monkeypatch.setattr(llm_warmup.httpx, "post", lambda *a, **kw: pytest.fail("no request"))
+    llm_warmup.warm_up_in_background()
+
+
 @pytest.fixture
 def posts(monkeypatch):
     calls = []

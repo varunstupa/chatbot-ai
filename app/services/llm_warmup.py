@@ -29,6 +29,9 @@ _last_started = 0.0
 def warm_up_in_background() -> None:
     """Ask Ollama to load the model, without waiting. Never raises."""
     global _last_started
+    if not get_settings().llm.is_local:
+        return  # Bedrock: nothing to load
+
     with _lock:
         now = time.monotonic()
         if _last_started and now - _last_started < MIN_INTERVAL_SECONDS:
